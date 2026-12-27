@@ -37,3 +37,5 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 - v0.1.3：foreman_spawn_worker 现在会在给 worker 的 prompt 里写上主控 session id，并要求完成后用 send_agent_message 回摘要（修 v0.1.2 之前 worker 干完但主控收不到通知的缺陷）；meta.parentSession 也记主控。
 
 - v0.1.4：DSH 重启后 workspace 记录不再有 path 字段 → pickWorkspace 依次按 path / title(HarnessWork) / lead session 所在 workspace 匹配，修复 attach 找不到工作区。
+
+- v0.1.5：防 worker 递归 spawn（worker 调用 foreman_spawn_worker 一律拒绝 + 任务记录 leadSessionId + dispatched 后不允许重复 spawn，需 force）；回传改为 foreman_task_update status=reported，send_agent_message 只作可选（DSH 重启后新会话的工具集里没有它）。

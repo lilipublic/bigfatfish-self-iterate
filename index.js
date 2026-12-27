@@ -323,12 +323,16 @@ export function apply(ctx, config = {}) {
       parameters: { type: 'object', properties: {
         task_id: { type: 'string', description: '任务卡 id（必填）' },
         prompt: { type: 'string', description: '可选：附在卡后面的一句补充（不替代卡）' },
+        force: { type: 'boolean', description: 'true = 已 dispatched 的卡也强制再派（默认 false，防重复 spawn）' },
       }, required: ['task_id'], additionalProperties: false },
       output: OUTPUT,
       async execute(args = {}, exec) {
         try {
           const t = loadTask(root, args.task_id);
           const leadId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          if (leadId && spawned.has(leadId)) return { ok: false, text: '拒绝：spawn 出来的 worker 不能再 spawn worker（只有主控能派活）: ' + leadId };
+          if (t.leadSessionId && leadId && t.leadSessionId !== leadId) return { ok: false, text: '拒绝：这张任务卡的主控是 ' + t.leadSessionId + '，你不是主控（' + leadId + '）' };
+          if (t.status === 'dispatched' && !args.force) return { ok: false, text: '拒绝：任务卡 ' + t.id + ' 已经是 dispatched（可能已有 worker 在跑）；不许重复 spawn。确实要重派请传 force:true' };
           const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
           if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
           const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
@@ -345,11 +349,11 @@ export function apply(ctx, config = {}) {
           } catch (e) { attachErr = String(e.message || e); }
           spawned.set(sid, handle);
           const cardPath = path.join(root, 'tasks', t.id + '.md');
-          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '。完成后必须调用 send_agent_message（参数 to="' + leadId + '"、content="≤10 行摘要"）把结果发给主控 ' + leadId + '。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
+          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字。如果你工具列表里有 send_agent_message，再调用 send_agent_message（to="' + leadId + '"、content="≤10 行摘要"）通知主控 ' + leadId + '；没有这个工具就**不要用别的工具乱发或再 spawn**，直接结束，主控会从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
           const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
-          t.status = 'dispatched'; t.worker = 'Qwen4 fresh ' + sid;
+          t.status = 'dispatched'; t.worker = 'Qwen4 fresh ' + sid; if (leadId) t.leadSessionId = leadId;
           (t.history ||= []).push({ at: new Date().toISOString(), status: 'dispatched', note: 'spawn fresh worker ' + sid });
           saveTask(root, t);
           return { ok: true, text: '已开新 worker 会话 ' + sid + '（provider qwen4-local / kvmem-polystrata-qwen4，fresh context），任务卡 ' + t.id + ' 已 followup。' + (attached ? ' 已挂到 DSH 的 HarnessWork 工作区列表。' : ' ⚠ 挂工作区失败: ' + attachErr) };
