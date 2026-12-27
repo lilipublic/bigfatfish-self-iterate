@@ -213,6 +213,7 @@ function scanLocalUsage(cfg, days, cacheDir) {
 export function apply(ctx, config = {}) {
   const cfg = config || {};
   const root = path.resolve(expandHome(cfg.root || '~/HarnessWork/foreman'));
+  const spawned = new Map();
 
   const defs = [
     {
@@ -305,6 +306,61 @@ export function apply(ctx, config = {}) {
           saveTask(root, t);
           return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_spawn_worker',
+      description: '给一张任务卡开一个全新 Qwen4 本地 worker 会话（fresh context，不带旧对话，provider qwen4-local → 127.0.0.1:8083），把整张卡作为唯一任务发过去。旧 Qwen4 会话上下文超限（400 context_length_exceeded）时就该这样开新的。',
+      parameters: { type: 'object', properties: {
+        task_id: { type: 'string', description: '任务卡 id（必填）' },
+        prompt: { type: 'string', description: '可选：附在卡后面的一句补充（不替代卡）' },
+      }, required: ['task_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}) {
+        try {
+          const t = loadTask(root, args.task_id);
+          const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+          if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
+          const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
+          const sid = 'session-' + crypto.randomUUID();
+          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard' }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
+          if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
+          const handle = await agents.create(opts);
+          spawned.set(sid, handle);
+          let attached = false, attachErr = '';
+          try {
+            const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+            const ws = reg && typeof reg.list === 'function' ? reg.list().find((w) => path.resolve(String(w.path || '')) === path.resolve('D:\\HarnessWork')) : undefined;
+            if (ws && typeof ws.attachSession === 'function') { await ws.attachSession(sid); attached = true; }
+          } catch (e) { attachErr = String(e.message || e); }
+          spawned.set(sid, handle);
+          const cardPath = path.join(root, 'tasks', t.id + '.md');
+          const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。' + (args.prompt ? '\n' + args.prompt : '');
+          const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
+          handle.agent.followup(msg);
+          t.status = 'dispatched'; t.worker = 'Qwen4 fresh ' + sid;
+          (t.history ||= []).push({ at: new Date().toISOString(), status: 'dispatched', note: 'spawn fresh worker ' + sid });
+          saveTask(root, t);
+          return { ok: true, text: '已开新 worker 会话 ' + sid + '（provider qwen4-local / kvmem-polystrata-qwen4，fresh context），任务卡 ' + t.id + ' 已 followup。' + (attached ? ' 已挂到 DSH 的 HarnessWork 工作区列表。' : ' ⚠ 挂工作区失败: ' + attachErr) };
+        } catch (e) { return { ok: false, text: 'foreman_spawn_worker 失败: ' + String(e.stack || e.message || e).slice(0, 1200) }; }
+      },
+    },
+    {
+      name: 'foreman_attach_workspace',
+      description: '把一个已存在的 session 挂到 DSH 的 HarnessWork 工作区列表（workspace.attachSession）——这样它才会显示在 DSH 的会话列表里。',
+      parameters: { type: 'object', properties: { session_id: { type: 'string', description: '要挂的 session id' }, path: { type: 'string', description: '工作区路径（默认 D:\\HarnessWork）' } }, required: ['session_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}) {
+        try {
+          const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+          if (!reg || typeof reg.list !== 'function') return { ok: false, text: 'workspaceRegistry 不可用' };
+          const want = path.resolve(String(args.path || 'D:\\HarnessWork'));
+          const ws = reg.list().find((w) => path.resolve(String(w.path || '')) === want);
+          if (!ws) return { ok: false, text: '找不到工作区: ' + want };
+          if (typeof ws.attachSession !== 'function') return { ok: false, text: 'Workspace 没有 attachSession 方法' };
+          await ws.attachSession(String(args.session_id));
+          return { ok: true, text: '已挂到 DSH 工作区 ' + ws.title + ' (' + want + '): ' + args.session_id + '；现在它应在 DSH 会话列表里。' };
+        } catch (e) { return { ok: false, text: 'foreman_attach_workspace 失败: ' + String(e.stack || e.message || e).slice(0, 800) }; }
       },
     },
     {

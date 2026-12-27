@@ -10,6 +10,8 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 | foreman_task_list | 列任务卡（id / 状态 / 标题 / 更新时间） |
 | foreman_task_get | 读一张卡的全文 + 回报文件是否存在 |
 | foreman_task_update | 状态流转 + 验收：dispatched / reported / accepted / rejected / blocked；accepted 必须有 evidence；rejected 必须写清哪条没过 |
+| foreman_spawn_worker | **开一个全新 Qwen4 worker 会话**（fresh context，qwen4-local → 8083），把任务卡 followup 进去，并自动 attach 到 DSH 的 HarnessWork 工作区（`workspace.attachSession`）| 
+| foreman_attach_workspace | 把已有 session 挂到 HarnessWork 工作区（让 DSH 会话列表能看到它）| 
 | foreman_cost | 云端：.dshw-usage.json 按天×模型 token/记账成本；本地：扫 ~/.dsh/sessions 的 assistant usage（provider local/qwen4-local）按天汇总 新输入/缓存读/输出/合计；粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价） |
 
 数据（本地，不联网）：D:/HarnessWork/foreman/tasks/<id>.json + .md + .report.md。
@@ -22,6 +24,10 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 3. 执行组在本地跑；回报写 <id>.report.md，回一句摘要
 4. foreman_task_update(id, status='accepted'|'rejected', evidence=...) → 验收门
 5. foreman_cost → 成本表
+
+## 注意事项
+- **不要在 worker 跑时热重载本插件**：set_plugin 会 dispose 旧 plugin 实例 → 它 spawn 出来的 worker 会被 aborted（2026-12-28 00:45 踩过：cc2e9e41 被 disposed）。
+- fresh worker 的 prompt 是「系统prompt + 任务卡」，实测 ~32k tokens（tools 定义为主）。
 
 ## 边界（如实说）
 

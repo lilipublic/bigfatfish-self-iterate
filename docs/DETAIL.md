@@ -8,6 +8,8 @@
 - **foreman_task_list** — 看任务台账（可按状态过滤）。
 - **foreman_task_get** — 读整张卡（含验收记录、回报文件提示）。
 - **foreman_task_update** — 状态流转 + 验收门。accepted 必须带非空 evidence；rejected 必须带 evidence 或 note。
+- **foreman_spawn_worker** — 新开一个干净 Qwen4 worker 会话（agents.create, provider qwen4-local, standard preset）并 followup 任务卡；自动 workspace.attachSession。
+- **foreman_attach_workspace** — 给已存在 session 补挂 HarnessWork 工作区。
 - **foreman_cost** — ① 从 DSH .dshw-usage.json 汇总近 N 天按天×模型的云端 token 与记账成本、今日、余额；② 扫 ~/.dsh/sessions 的 assistant usage（provider local/qwen4-local）按天汇总本地 Qwen 的 新输入/缓存读/输出/合计 tokens；③ 粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价）。
 
 ## 数据
