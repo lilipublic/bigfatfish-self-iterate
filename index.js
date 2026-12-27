@@ -210,6 +210,15 @@ function scanLocalUsage(cfg, days, cacheDir) {
   return { text: l.join('\n'), totalTokens: tot[4], savings: rate ? tot[4] * rate : 0, rate, days: keys.length };
 }
 
+function pickWorkspace(list, want, leadId) {
+  const norm = (v) => path.resolve(String(v || '').replace(/\//g, '\\')).toLowerCase();
+  const w = norm(want);
+  let x = list.find((v) => v && v.path && norm(v.path) === w);
+  if (!x) x = list.find((v) => v && String(v.title || '').toLowerCase() === path.basename(w));
+  if (!x && leadId) x = list.find((v) => v && Array.isArray(v.sessionIds) && v.sessionIds.includes(leadId));
+  return x;
+}
+
 export function apply(ctx, config = {}) {
   const cfg = config || {};
   const root = path.resolve(expandHome(cfg.root || '~/HarnessWork/foreman'));
@@ -331,7 +340,7 @@ export function apply(ctx, config = {}) {
           let attached = false, attachErr = '';
           try {
             const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
-            const ws = reg && typeof reg.list === 'function' ? reg.list().find((w) => path.resolve(String(w.path || '')) === path.resolve('D:\\HarnessWork')) : undefined;
+            const ws = reg && typeof reg.list === 'function' ? pickWorkspace(reg.list(), 'D:\\HarnessWork', leadId) : undefined;
             if (ws && typeof ws.attachSession === 'function') { await ws.attachSession(sid); attached = true; }
           } catch (e) { attachErr = String(e.message || e); }
           spawned.set(sid, handle);
@@ -352,12 +361,12 @@ export function apply(ctx, config = {}) {
       description: '把一个已存在的 session 挂到 DSH 的 HarnessWork 工作区列表（workspace.attachSession）——这样它才会显示在 DSH 的会话列表里。',
       parameters: { type: 'object', properties: { session_id: { type: 'string', description: '要挂的 session id' }, path: { type: 'string', description: '工作区路径（默认 D:\\HarnessWork）' } }, required: ['session_id'], additionalProperties: false },
       output: OUTPUT,
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         try {
           const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
           if (!reg || typeof reg.list !== 'function') return { ok: false, text: 'workspaceRegistry 不可用' };
           const want = path.resolve(String(args.path || 'D:\\HarnessWork'));
-          const ws = reg.list().find((w) => path.resolve(String(w.path || '')) === want);
+          const ws = pickWorkspace(reg.list(), want, exec && exec.agent ? exec.agent.id : undefined);
           if (!ws) return { ok: false, text: '找不到工作区: ' + want };
           if (typeof ws.attachSession !== 'function') return { ok: false, text: 'Workspace 没有 attachSession 方法' };
           await ws.attachSession(String(args.session_id));

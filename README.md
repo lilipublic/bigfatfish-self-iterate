@@ -35,3 +35,5 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 - 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（按同期 deepseek-flash 均价，不分输入/输出/缓存价差）。
 - 专有/私有：未开源（license: UNLICENSED）。
 - v0.1.3：foreman_spawn_worker 现在会在给 worker 的 prompt 里写上主控 session id，并要求完成后用 send_agent_message 回摘要（修 v0.1.2 之前 worker 干完但主控收不到通知的缺陷）；meta.parentSession 也记主控。
+
+- v0.1.4：DSH 重启后 workspace 记录不再有 path 字段 → pickWorkspace 依次按 path / title(HarnessWork) / lead session 所在 workspace 匹配，修复 attach 找不到工作区。
