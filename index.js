@@ -316,14 +316,15 @@ export function apply(ctx, config = {}) {
         prompt: { type: 'string', description: '可选：附在卡后面的一句补充（不替代卡）' },
       }, required: ['task_id'], additionalProperties: false },
       output: OUTPUT,
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         try {
           const t = loadTask(root, args.task_id);
+          const leadId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
           const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
           if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
           const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
           const sid = 'session-' + crypto.randomUUID();
-          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard' }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
+          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
           const handle = await agents.create(opts);
           spawned.set(sid, handle);
@@ -335,7 +336,8 @@ export function apply(ctx, config = {}) {
           } catch (e) { attachErr = String(e.message || e); }
           spawned.set(sid, handle);
           const cardPath = path.join(root, 'tasks', t.id + '.md');
-          const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。' + (args.prompt ? '\n' + args.prompt : '');
+          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '。完成后必须调用 send_agent_message（参数 to="' + leadId + '"、content="≤10 行摘要"）把结果发给主控 ' + leadId + '。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
+          const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
           t.status = 'dispatched'; t.worker = 'Qwen4 fresh ' + sid;

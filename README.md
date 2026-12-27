@@ -34,3 +34,4 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 - 任务卡 + 验收 + 成本表是已实现的；*上下文隔离* 靠「一任务一卡 + 只把卡发给执行组」的约定，不是硬隔离。
 - 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（按同期 deepseek-flash 均价，不分输入/输出/缓存价差）。
 - 专有/私有：未开源（license: UNLICENSED）。
+- v0.1.3：foreman_spawn_worker 现在会在给 worker 的 prompt 里写上主控 session id，并要求完成后用 send_agent_message 回摘要（修 v0.1.2 之前 worker 干完但主控收不到通知的缺陷）；meta.parentSession 也记主控。
