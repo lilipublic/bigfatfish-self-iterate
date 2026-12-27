@@ -10,7 +10,7 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 | foreman_task_list | 列任务卡（id / 状态 / 标题 / 更新时间） |
 | foreman_task_get | 读一张卡的全文 + 回报文件是否存在 |
 | foreman_task_update | 状态流转 + 验收：dispatched / reported / accepted / rejected / blocked；accepted 必须有 evidence；rejected 必须写清哪条没过 |
-| foreman_cost | 从 DSH 的 .dshw-usage.json 读云端用量：按天×模型 token / 记账成本、合计、今日、余额 |
+| foreman_cost | 云端：.dshw-usage.json 按天×模型 token/记账成本；本地：扫 ~/.dsh/sessions 的 assistant usage（provider local/qwen4-local）按天汇总 新输入/缓存读/输出/合计；粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价） |
 
 数据（本地，不联网）：D:/HarnessWork/foreman/tasks/<id>.json + .md + .report.md。
 配置在 cordis.patch.yml 的 foreman 行：root / usageFile / timezone。
@@ -26,5 +26,5 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 ## 边界（如实说）
 
 - 任务卡 + 验收 + 成本表是已实现的；*上下文隔离* 靠「一任务一卡 + 只把卡发给执行组」的约定，不是硬隔离。
-- 本地 Qwen 的 token 没有记账，foreman_cost 只有云端 DSH 用量。
+- 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（按同期 deepseek-flash 均价，不分输入/输出/缓存价差）。
 - 专有/私有：未开源（license: UNLICENSED）。

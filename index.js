@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import zlib from 'node:zlib';
 
 export const name = 'dsh-foreman';
 export const inject = ['tools'];
@@ -108,7 +109,7 @@ function costReport(cfg, days) {
     d.n++; d.tokens += Number(e.tokens) || 0; d.cost += Number(e.cost) || 0; byDay.set(e.day, d);
   }
   const l = [];
-  l.push('DSH 云端用量（来源 .dshw-usage.json；本地 Qwen 调用不计费/不在表里）');
+  l.push('DSH 云端用量（来源 .dshw-usage.json；本地 Qwen 见下半）');
   l.push('窗口: ' + cutoff + ' → ' + today + ' (' + days + ' 天)');
   l.push('');
   l.push('日期 | 模型 | 调用 | tokens | 记账成本');
@@ -120,7 +121,7 @@ function costReport(cfg, days) {
   for (const [, a] of byDay) { tcost += a.cost; ttok += a.tokens; tn += a.n; }
   l.push('合计: ' + tn + ' 次调用 · ' + ttok + ' tokens · 记账成本 ' + tcost.toFixed(4));
   l.push('今日: 记账成本 ' + (byDay.get(today)?.cost ?? 0).toFixed(4) + ' · todayUsage=' + (j.todayUsage ?? '?') + ' · 余额=' + (j.lastBalance ?? '?'));
-  l.push('注: 成本为 DSH 记账单位（不是本地电费）；本地 Qwen 的 token 量未计量。');
+  l.push('注: 成本为 DSH 记账单位（不是本地电费）；本地 Qwen 计量见下半。');
   return { ok: true, text: l.join('\n') };
 }
 
@@ -130,6 +131,85 @@ function expandHome(p) {
   if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
   return s;
 }
+const LOCAL_PROVIDERS = new Set(['local', 'qwen4-local']);
+
+function walkZstd(dir, out, depth) {
+  if (depth > 3) return;
+  let es; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of es) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkZstd(p, out, depth + 1);
+    else if (e.name.startsWith('session.') && e.name.endsWith('.zstd')) out.push(p);
+  }
+}
+
+function fmtM(x) { return (Number(x) / 1e6).toFixed(2) + 'M'; }
+
+// 本地 Qwen token 计量：汇总 DSH session 日志里 assistant/message 的 usage（provider = local / qwen4-local）。
+// 返回 { text, totalTokens, savings }。缓存按 (mtimeMs,size) 存在 <foreman root>/usage-cache.json。
+function scanLocalUsage(cfg, days, cacheDir) {
+  const sessionsRoot = expandHome(cfg.sessionsRoot || '~/.dsh/sessions');
+  const tz = cfg.timezone || 'Asia/Shanghai';
+  const now = Date.now();
+  const cutoff = dayStr(new Date(now - days * 86400000), tz);
+  const today = dayStr(new Date(now), tz);
+  if (!fs.existsSync(sessionsRoot)) return { text: '找不到 session 日志目录: ' + sessionsRoot, totalTokens: 0, savings: 0 };
+  const t0 = Date.now();
+  const files = []; walkZstd(sessionsRoot, files, 0);
+  const cacheFile = path.join(cacheDir, 'usage-cache.json');
+  let cache = {}; try { cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { cache = {}; }
+  let changed = false, errors = 0;
+  for (const f of files) {
+    let st; try { st = fs.statSync(f); } catch { continue; }
+    const c = cache[f];
+    if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) continue;
+    try {
+      const txt = zlib.zstdDecompressSync(fs.readFileSync(f)).toString('utf8');
+      const daysMap = {};
+      for (const line of txt.split('\n')) {
+        if (line.indexOf('assistant/message') < 0 || line.indexOf('"usage"') < 0) continue;
+        let j; try { j = JSON.parse(line); } catch { continue; }
+        const src = j.data?.message?.source || {};
+        if (!LOCAL_PROVIDERS.has(src.provider)) continue;
+        const u = j.data?.usage; if (!u || !j.time) continue;
+        const day = dayStr(new Date(j.time), tz);
+        const rec = daysMap[day] || (daysMap[day] = [0, 0, 0, 0, 0]);
+        const inp = Number(u.inputTokens) || 0, out = Number(u.outputTokens) || 0;
+        const cacheRead = (u.cacheReadTokens != null) ? Number(u.cacheReadTokens) : Math.max(0, (Number(u.totalTokens) || 0) - inp - out);
+        const total = Number(u.totalTokens) || (inp + out + cacheRead);
+        rec[0]++; rec[1] += inp; rec[2] += cacheRead; rec[3] += out; rec[4] += total;
+      }
+      cache[f] = { mtimeMs: st.mtimeMs, size: st.size, days: daysMap }; changed = true;
+    } catch { errors++; }
+  }
+  if (changed) { try { fs.mkdirSync(cacheDir, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch {} }
+  const byDay = new Map();
+  for (const f of files) {
+    const dm = cache[f]?.days || {};
+    for (const day in dm) { if (day < cutoff || day > today) continue; const r = dm[day]; const a = byDay.get(day) || [0, 0, 0, 0, 0]; for (let i = 0; i < 5; i++) a[i] += r[i]; byDay.set(day, a); }
+  }
+  // 同期云端 deepseek-flash 的实测均价（DSH 记账成本 / tokens）→ 粗估省下多少
+  let rate = 0, cloudCost = 0, cloudTok = 0;
+  try {
+    const uj = JSON.parse(fs.readFileSync(expandHome(cfg.usageFile || '~/.dsh/.dshw-usage.json'), 'utf8'));
+    for (const e of (uj.events || [])) { if (e.day >= cutoff && e.day <= today && /flash/i.test(e.model || '')) { cloudCost += Number(e.cost) || 0; cloudTok += Number(e.tokens) || 0; } }
+    if (cloudTok > 0) rate = cloudCost / cloudTok;
+  } catch {}
+  const l = ['本地 Qwen 用量（DSH session usage；provider local/qwen4-local；含缓存读）'];
+  l.push('日期 | 调用 | 新输入 | 缓存读 | 输出 | 合计 | 粗估省');
+  const keys = [...byDay.keys()].sort();
+  if (!keys.length) l.push('（窗口内无本地 usage 记录）');
+  let tot = [0, 0, 0, 0, 0];
+  for (const d of keys) { const r = byDay.get(d); for (let i = 0; i < 5; i++) tot[i] += r[i]; l.push(d + ' | ' + r[0] + ' | ' + fmtM(r[1]) + ' | ' + fmtM(r[2]) + ' | ' + fmtM(r[3]) + ' | ' + fmtM(r[4]) + ' | ' + (rate ? (r[4] * rate).toFixed(2) : '?')); }
+  if (keys.length) {
+    l.push('本地合计: ' + tot[0] + ' 次 · 新输入 ' + fmtM(tot[1]) + ' · 缓存读 ' + fmtM(tot[2]) + ' · 输出 ' + fmtM(tot[3]) + ' · 合计 ' + fmtM(tot[4]) + ' tokens');
+    if (rate) l.push('粗估省下 ' + (tot[4] * rate).toFixed(2) + ' 记账单位：按同期云端 deepseek-flash 均价 ' + (rate * 1e6).toFixed(4) + '/1M tokens × ' + fmtM(tot[4]) + '。是粗估（不分输入/输出/缓存价差）；本地本身无现金账单。');
+    else l.push('没有同期云端 deepseek-flash 记录，无法估省下多少。');
+  }
+  l.push('（扫 ' + files.length + ' 个 session 文件 / ' + ((Date.now() - t0) / 1000).toFixed(1) + 's；解析失败 ' + errors + '；缓存 ' + cacheFile + '）');
+  return { text: l.join('\n'), totalTokens: tot[4], savings: rate ? tot[4] * rate : 0, rate, days: keys.length };
+}
+
 export function apply(ctx, config = {}) {
   const cfg = config || {};
   const root = path.resolve(expandHome(cfg.root || '~/HarnessWork/foreman'));
@@ -229,10 +309,10 @@ export function apply(ctx, config = {}) {
     },
     {
       name: 'foreman_cost',
-      description: '看 DSH 云端用量/记账成本（来自 .dshw-usage.json 的 events）按天×模型的表 + 合计 + 今日 + 余额；用于「省 API 费」的成本表。本地 Qwen 调用不计费、不在表里。',
+      description: '成本表：① DSH 云端用量/记账成本（.dshw-usage.json 的 events）按天×模型 + 合计 + 今日 + 余额；② 本地 Qwen token 用量（扫 ~/.dsh/sessions 的 assistant usage，provider local/qwen4-local）按天 + 合计；③ 粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价）。',
       parameters: { type: 'object', properties: { days: { type: 'number', description: '回看天数（默认 7）' } }, additionalProperties: false },
       output: OUTPUT,
-      async execute(args = {}) { try { return costReport(cfg, Math.max(1, Math.min(90, Number(args.days) || 7))); } catch (e) { return { ok: false, text: 'foreman_cost 失败: ' + String(e.message || e) }; } },
+      async execute(args = {}) { try { const days = Math.max(1, Math.min(90, Number(args.days) || 7)); const c = costReport(cfg, days); const lu = scanLocalUsage(cfg, days, root); return { ok: c.ok, text: c.text + '\n\n' + lu.text }; } catch (e) { return { ok: false, text: 'foreman_cost 失败: ' + String(e.message || e) }; } },
     },
   ];
 

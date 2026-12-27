@@ -8,7 +8,7 @@
 - **foreman_task_list** — 看任务台账（可按状态过滤）。
 - **foreman_task_get** — 读整张卡（含验收记录、回报文件提示）。
 - **foreman_task_update** — 状态流转 + 验收门。accepted 必须带非空 evidence；rejected 必须带 evidence 或 note。
-- **foreman_cost** — 从 DSH .dshw-usage.json 汇总近 N 天按天×模型的云端 token 与记账成本、今日、余额。本地 Qwen 不计费、不在表里。
+- **foreman_cost** — ① 从 DSH .dshw-usage.json 汇总近 N 天按天×模型的云端 token 与记账成本、今日、余额；② 扫 ~/.dsh/sessions 的 assistant usage（provider local/qwen4-local）按天汇总本地 Qwen 的 新输入/缓存读/输出/合计 tokens；③ 粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价）。
 
 ## 数据
 
@@ -17,4 +17,4 @@
 ## 局限
 
 - 「一任务一干净上下文」目前是流程约定（一任务一卡，只把卡发给执行组），不是硬隔离。
-- 成本表只有云端记账；本地 token 未计量。
+- 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（均价，不分输入/输出/缓存价差）。
