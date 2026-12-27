@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Foreman · task cards and acceptance",
+    "description": "Orchestrator–worker plugin for DeepSeek Harness: task cards (goal/inputs/deliverables/acceptance/budget), an acceptance gate, a task ledger, and a cloud cost report.",
+    "detail": "docs/DETAIL.md"
+  }
+}

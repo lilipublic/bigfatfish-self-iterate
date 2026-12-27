@@ -1,0 +1,36 @@
+{
+  "name": "@lilipublic/dsh-foreman",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "包工头：云端大脑指挥本地执行组的 DSH 插件 — 任务卡、验收门、成本表。",
+  "license": "UNLICENSED",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "orchestrator",
+    "worker",
+    "task-card",
+    "foreman"
+  ]
+}

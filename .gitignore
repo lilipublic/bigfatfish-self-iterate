@@ -1,0 +1,3 @@
+test/tmp-smoke/
+node_modules/
+*.log

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Foreman hard hat">
+<rect width="64" height="64" rx="14" fill="#12263f"/>
+<path d="M12 42c0-12 8-23 20-23s20 11 20 23v3H12z" fill="#f4b942"/>
+<path d="M28 19h8v26h-8z" fill="#ffd76a"/>
+<rect x="8" y="44" width="48" height="7" rx="3.5" fill="#e08e1b"/>
+<circle cx="48" cy="16" r="5" fill="#3ddc97"/>
+</svg>
