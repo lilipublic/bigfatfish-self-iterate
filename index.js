@@ -339,7 +339,10 @@ export function apply(ctx, config = {}) {
           const sid = 'session-' + crypto.randomUUID();
           const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
-          const handle = await agents.create(opts);
+          // ownerCtx = root, not the plugin's fiber: spawned workers must survive plugin reload (ctx.agents.create 会用调用者 context 当 owner).
+          const rootCtx = ctx.root || ctx;
+          const rootAgents = (rootCtx && rootCtx.agents) || agents;
+          const handle = await rootAgents.create(opts);
           spawned.set(sid, handle);
           let attached = false, attachErr = '';
           try {
