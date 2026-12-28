@@ -41,3 +41,5 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 - v0.1.5：防 worker 递归 spawn（worker 调用 foreman_spawn_worker 一律拒绝 + 任务记录 leadSessionId + dispatched 后不允许重复 spawn，需 force）；回传改为 foreman_task_update status=reported，send_agent_message 只作可选（DSH 重启后新会话的工具集里没有它）。
 
 - v0.1.6：spawned worker 改用 ctx.root.agents.create（ownerCtx=root，不再属于插件 fiber）→ 插件热重载不再 dispose 正在跑的 worker。
+
+- v0.1.8：加 foreman_archive_worker（workspaceRegistry.archiveSession / undo）——用完的 worker 会话要归档，不归档用户自己在用的会话。

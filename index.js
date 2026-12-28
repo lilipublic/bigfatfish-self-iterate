@@ -385,6 +385,24 @@ export function apply(ctx, config = {}) {
       },
     },
     {
+      name: 'foreman_archive_worker',
+      description: '归档一个用完的 worker 会话（workspaceRegistry.archiveSession）→ 它从 DSH 会话列表隐藏（不删文件）。undo=true 可取消归档。只归档自己 spawn 的 worker，不要归档用户自己在用的会话。',
+      parameters: { type: 'object', properties: { session_id: { type: 'string', description: 'worker session id' }, undo: { type: 'boolean', description: 'true = 取消归档' } }, required: ['session_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}) {
+        try {
+          const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+          if (!reg) return { ok: false, text: 'workspaceRegistry 不可用' };
+          const id = String(args.session_id || '');
+          if (!id) return { ok: false, text: 'session_id 必填' };
+          if (args.undo) { if (typeof reg.unarchiveSession === 'function') await reg.unarchiveSession(id); return { ok: true, text: '已取消归档 ' + id }; }
+          if (typeof reg.archiveSession !== 'function') return { ok: false, text: 'workspaceRegistry 没有 archiveSession' };
+          await reg.archiveSession(id);
+          return { ok: true, text: '已归档 ' + id + '（从 DSH 会话列表隐藏；文件还在，可 undo）' };
+        } catch (e) { return { ok: false, text: 'foreman_archive_worker 失败: ' + String(e.stack || e.message || e).slice(0, 800) }; }
+      },
+    },
+    {
       name: 'foreman_cost',
       description: '成本表：① DSH 云端用量/记账成本（.dshw-usage.json 的 events）按天×模型 + 合计 + 今日 + 余额；② 本地 Qwen token 用量（扫 ~/.dsh/sessions 的 assistant usage，provider local/qwen4-local）按天 + 合计；③ 粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价）。',
       parameters: { type: 'object', properties: { days: { type: 'number', description: '回看天数（默认 7）' } }, additionalProperties: false },
