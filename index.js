@@ -339,9 +339,12 @@ export function apply(ctx, config = {}) {
           const sid = 'session-' + crypto.randomUUID();
           const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
-          // ownerCtx = root, not the plugin's fiber: spawned workers must survive plugin reload (ctx.agents.create 会用调用者 context 当 owner).
-          const rootCtx = ctx.root || ctx;
-          const rootAgents = (rootCtx && rootCtx.agents) || agents;
+          // ownerCtx = root, not the plugin's fiber: spawned workers must survive plugin reload.
+          // rootCtx.agents 会被 Cordis 的 inject 守卫拦住；用 rootCtx.get('agents') 取 root 绑定的那条 traces。
+          let rootCtx = ctx;
+          try { if (typeof ctx.get === 'function') { const rr = ctx.get('root'); if (rr) rootCtx = rr; } } catch {}
+          let rootAgents = agents;
+          try { if (rootCtx && typeof rootCtx.get === 'function') { const a2 = rootCtx.get('agents'); if (a2 && typeof a2.create === 'function') rootAgents = a2; } } catch {}
           const handle = await rootAgents.create(opts);
           spawned.set(sid, handle);
           let attached = false, attachErr = '';
