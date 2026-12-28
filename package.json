@@ -1,6 +1,6 @@
 {
   "name": "@lilipublic/dsh-foreman",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "包工头：云端大脑指挥本地执行组的 DSH 插件 — 任务卡、验收门、成本表。",

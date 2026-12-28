@@ -301,7 +301,7 @@ export function apply(ctx, config = {}) {
         report: { type: 'string', description: '执行组回报正文（可选；会写入 tasks/<id>.report.md）' },
       }, required: ['id'], additionalProperties: false },
       output: OUTPUT,
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         try {
           const t = loadTask(root, args.id);
           const now = new Date().toISOString();
@@ -313,6 +313,17 @@ export function apply(ctx, config = {}) {
           if (t.status === 'rejected' && !String(t.evidence || t.note || '').trim()) throw new Error('退回必须给 evidence 或 note：哪条验收线没过');
           (t.history ||= []).push({ at: now, status: t.status, evidence: args.evidence || undefined, note: args.note || undefined });
           saveTask(root, t);
+          try {
+            const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+            if ((t.status === 'reported' || t.status === 'blocked') && t.leadSessionId && callerId !== String(t.leadSessionId)) {
+              const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+              const lead = ag && typeof ag.get === 'function' ? ag.get(t.leadSessionId) : undefined;
+              if (lead && typeof lead.followup === 'function') {
+                const wid = String(t.worker || '').replace('Qwen4 fresh ', '').trim();
+                lead.followup({ role: 'user', content: [{ type: 'text', text: '【包工头自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' }], source: { kind: 'user' }, id: crypto.randomUUID() });
+              }
+            }
+          } catch {}
           return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
       },
