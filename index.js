@@ -428,6 +428,31 @@ export function apply(ctx, config = {}) {
       },
     },
     {
+      name: 'foreman_stop_worker',
+      description: '中止一个正在跑的 worker 会话的当前 turn（agent.cancel({kind:"user"})）——用于 runaway/空转/卡死的 worker。只允许主控停自己派出的 worker。',
+      parameters: { type: 'object', properties: { session_id: { type: 'string', description: 'worker session id' }, reason: { type: 'string', description: '可选：为什么停' } }, required: ['session_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          const sid = String(args.session_id || ''); if (!sid) return { ok: false, text: 'session_id 必填' };
+          const leadId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          if (leadId && spawned.has(leadId)) return { ok: false, text: '拒绝：worker 不能停别的 worker' };
+          const tasksDir = path.join(root, 'tasks'); let found = null;
+          for (const f of fs.readdirSync(tasksDir)) { if (!f.endsWith('.json')) continue; try { const t = JSON.parse(fs.readFileSync(path.join(tasksDir, f), 'utf8')); if (String(t.worker || '').includes(sid)) { found = t; break; } } catch {} }
+          if (!found) return { ok: false, text: '拒绝：没有任务卡的 worker 是 ' + sid };
+          if (found.leadSessionId && leadId && found.leadSessionId !== leadId) return { ok: false, text: '拒绝：这张卡的主控不是 ' + leadId };
+          const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+          let ag = null; try { if (agents && typeof agents.get === 'function') ag = agents.get(sid); } catch {}
+          if (!ag) return { ok: false, text: 'worker ' + sid + ' 不在内存里' };
+          const target = (typeof ag.cancel === 'function') ? ag : (ag.agent && typeof ag.agent.cancel === 'function' ? ag.agent : null);
+          if (!target) return { ok: false, text: 'worker handle 没有 cancel（keys=' + Object.keys(ag).join(',') + '）' };
+          target.cancel({ kind: 'user' });
+          (found.history ||= []).push({ at: new Date().toISOString(), status: found.status, note: 'stop ' + sid + (args.reason ? ' : ' + String(args.reason).slice(0, 120) : '') }); saveTask(root, found);
+          return { ok: true, text: '已请求中止 worker ' + sid + ' 的当前 turn（cancel kind=user）' };
+        } catch (e) { return { ok: false, text: 'foreman_stop_worker 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
       name: 'foreman_archive_worker',
       description: '归档一个用完的 worker 会话（workspaceRegistry.archiveSession）→ 它从 DSH 会话列表隐藏（不删文件）。undo=true 可取消归档。只归档自己 spawn 的 worker，不要归档用户自己在用的会话。',
       parameters: { type: 'object', properties: { session_id: { type: 'string', description: 'worker session id' }, undo: { type: 'boolean', description: 'true = 取消归档' } }, required: ['session_id'], additionalProperties: false },
