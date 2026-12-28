@@ -396,6 +396,38 @@ export function apply(ctx, config = {}) {
       },
     },
     {
+      name: 'foreman_nudge_worker',
+      description: '给一个已存在的 worker 会话补发一条消息（继续跑/纠偏/提醒回报）。用于 worker 因 max-tokens 停下或忘了调 foreman_task_update 时的恢复。只有主控能 nudge 自己派出的 worker。',
+      parameters: { type: 'object', properties: { session_id: { type: 'string', description: 'worker session id（=任务卡里的 worker 字段）' }, message: { type: 'string', description: '补发内容' } }, required: ['session_id', 'message'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          const sid = String(args.session_id || ''); const text = String(args.message || '');
+          if (!sid || !text) return { ok: false, text: 'session_id 与 message 必填' };
+          const leadId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          if (leadId && spawned.has(leadId)) return { ok: false, text: '拒绝：worker 不能再给 worker 发消息' };
+          const tasksDir = path.join(root, 'tasks'); let found = null;
+          for (const f of fs.readdirSync(tasksDir)) { if (!f.endsWith('.json')) continue; try { const t = JSON.parse(fs.readFileSync(path.join(tasksDir, f), 'utf8')); if (String(t.worker || '').includes(sid)) { found = t; break; } } catch {} }
+          if (!found) return { ok: false, text: '拒绝：没有任务卡的 worker 是 ' + sid };
+          if (found.leadSessionId && leadId && found.leadSessionId !== leadId) return { ok: false, text: '拒绝：这张卡的主控不是 ' + leadId };
+          const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+          let ag = null;
+          try { if (agents && typeof agents.get === 'function') ag = agents.get(sid); } catch {}
+          if (!ag) {
+            let rootCtx = ctx; try { if (typeof ctx.get === 'function') { const rr = ctx.get('root'); if (rr) rootCtx = rr; } } catch {}
+            let rootAgents = agents; try { if (rootCtx && typeof rootCtx.get === 'function') { const a2 = rootCtx.get('agents'); if (a2 && typeof a2.resume === 'function') rootAgents = a2; } } catch {}
+            if (rootAgents && typeof rootAgents.resume === 'function') { try { ag = await rootAgents.resume({ resumeSessionId: sid }); } catch (e) { return { ok: false, text: 'worker 不在内存里，resume 失败: ' + String(e.message || e) }; } }
+          }
+          if (!ag) return { ok: false, text: 'worker ' + sid + ' 不在内存里（可能被 reload dispose），且无法 resume' };
+          const target = (typeof ag.followup === 'function') ? ag : (ag.agent && typeof ag.agent.followup === 'function' ? ag.agent : null);
+          if (!target) return { ok: false, text: 'worker handle 没有 followup（keys=' + Object.keys(ag).join(',') + '）' };
+          target.followup({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() });
+          (found.history ||= []).push({ at: new Date().toISOString(), status: found.status, note: 'nudge ' + sid + ' (' + text.length + ' chars)' }); saveTask(root, found);
+          return { ok: true, text: '已向 worker ' + sid + ' 补发消息（' + text.length + ' 字）' };
+        } catch (e) { return { ok: false, text: 'foreman_nudge_worker 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
       name: 'foreman_archive_worker',
       description: '归档一个用完的 worker 会话（workspaceRegistry.archiveSession）→ 它从 DSH 会话列表隐藏（不删文件）。undo=true 可取消归档。只归档自己 spawn 的 worker，不要归档用户自己在用的会话。',
       parameters: { type: 'object', properties: { session_id: { type: 'string', description: 'worker session id' }, undo: { type: 'boolean', description: 'true = 取消归档' } }, required: ['session_id'], additionalProperties: false },
