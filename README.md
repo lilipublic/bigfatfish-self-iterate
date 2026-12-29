@@ -6,21 +6,28 @@
 
 ## 功能
 
-- **两种执行组模式**
-  - `qwen`（默认）：主脑 → 本地千问执行组（`qwen4-local` / `kvmem-polystrata-qwen4`，默认指向本机 8083 的 Qwen4）。
-  - `self`：主脑 → 同模型子代理（fresh 上下文），继承主控当前 provider / model，不需要千问。
+- **两种执行组模式（worker 模型可自己选）**
+  - `qwen`（默认，设置页里叫「主脑 → 指定模型执行组」）：主脑指挥**你选定的 worker 模型**。默认 `qwen4-local` / `kvmem-polystrata-qwen4`（本机 8083 的 Qwen4），也可以在设置页的下拉里选 GPT、DeepSeek 大肥鱼、通义千问等**任意 DSH 已配置的 provider / model**。
+  - `self`（主脑 → 自我迭代 / 同模型子代理）：主脑用当前会话同一个 provider / model 派生 fresh 子代理，不需要额外 worker 模型。
+- **🧩 外部 API 模型（GPT / DeepSeek / 千问 …）**
+  - 设置页新增「执行组模型（worker）」下拉：通过 DSH 的 `llm.listProviders()` / `listModels()` 实时列出所有已注册的 provider / model，选中即保存到 `<root>/settings.json` 的 `workerProvider` / `workerModel`，并把模式切到 `qwen`。
+  - **外部 API Key / Base URL 在 DSH 自身的模型 / 供应商设置里配置**（支持 OpenAI 兼容接口的 GPT、DeepSeek、通义千问等），本插件不保存、不回显任何密钥。DSH 里配置好后，这里的下拉会自动出现对应模型。
+  - Agent 也可以调 `foreman_worker_set`（`list:true` 列可用模型；传 `provider` + `model` 选择）来切换执行模型。
+- **🎯 自我迭代总目标**
+  - 设置页顶部「自我迭代总目标」卡片：目标正文 + 可选期限 + 可选达成标准，保存到 `<root>/goal.json`；也可用工具 `foreman_goal_get` / `foreman_goal_set`（`clear:true` 清空）。
+  - 总目标会自动写进**每张任务卡**、**每个 worker 的 prompt** 和 **自动唤醒主控的提示**：大肥鱼、worker 都围绕同一个目标对齐；任务验收后主控也被提醒对照总目标决定下一张卡。
 - **启用 / 停止插件**
   - 设置页一键「停止插件 / 启用插件」，写入 `<root>/settings.json` 的 `enabled`。
   - 停止后：自动续写停止、`reported` / `blocked` 自动唤醒停止、`foreman_spawn_worker` 拒绝派活；任务看板仍可查看，可随时重新启用。
 - **千问 worker 自动续写（内建）**
-  - 仅当 `enabled=true`、`mode=qwen`、`autoContinue=true` 且本次请求 provider 是千问 worker 时生效。
+  - 仅当 `enabled=true`、`mode=qwen`、`autoContinue=true` 且该会话是插件按 worker 模式 spawn 出来的 worker 时生效（所以 GPT / DeepSeek / 千问 worker 都支持；主脑自己的会话与 `self` 子代理绝不触发）。
   - 一轮回答因输出 token 上限结束（`max-tokens`）时，等 agent 空闲后自动补发一条续写消息：从断点继续写、不重复已输出内容；写文件或代码时继续工具调用，直到任务真正完成。
   - 默认最多连续 `maxContinuations=8` 次；正常结束后计数清零；等待期间有新的用户/上下文消息插入则取消补发。主脑自己的会话与 `self` 子代理不会触发，避免多花钱与递归。
 - **设置页界面**
   - DSH **设置 → 大肥鱼 · 自我迭代**。
   - 插件状态与启用/停止、自动续写开关、两张模式卡片、任务统计、任务看板（每 5 秒自动刷新）。
 - **任务卡 + 验收门**
-  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_mode`、`foreman_cost`。
+  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_worker_set`、`foreman_mode`、`foreman_cost`。
   - `accepted` 必须带非空 `evidence`；`rejected` 必须带 `evidence` 或 `note`。
   - 工具名保留 `foreman_` 前缀属于兼容 API；产品名与包名是 BigFatFish Self-Iterate。
 - **成本表**：`foreman_cost` 汇总云端用量与本地千问 token，并粗估节省金额。
@@ -38,7 +45,7 @@
    或让 Agent 调用 `plugin_manager`：`action: "install_bundle"`, `target: "<仓库绝对路径>"`。
 3. 打开 **设置 → 大肥鱼 · 自我迭代**。
 
-> 使用 `qwen` 模式前，请确认 DSH 的 `qwen4-local` provider 与 `kvmem-polystrata-qwen4` 模型可用。没有本地千问时切到 `self` 模式即可。
+> 使用 `qwen` 模式前，请确认 DSH 里已配置你想用的 provider / model（默认 `qwen4-local` / `kvmem-polystrata-qwen4`）。想用 GPT 等外部模型：先在 DSH 的模型 / 供应商设置里填好 API Key、Base URL 与模型，再到本插件设置页的下拉里选它。没有可用的 worker 模型时切到 `self` 模式即可。
 
 ## 配置
 
@@ -48,20 +55,22 @@
 |---|---|---|
 | `root` | `~/HarnessWork/foreman` | 任务数据目录：`tasks/*.json` / `.md`、`settings.json` |
 | `defaultMode` | `qwen` | 无 `settings.json` 时的默认执行组模式 |
-| `workerProvider` | `qwen4-local` | qwen 模式 worker provider；自动续写也只针对它（或名称含 qwen 的 provider） |
+| `workerProvider` | `qwen4-local` | 默认 worker provider（`settings.json` 里的 `workerProvider` 优先，设置页下拉/`foreman_worker_set` 写入） |
 | `workerModel` | `kvmem-polystrata-qwen4` | qwen 模式 worker 模型 |
 | `maxContinuations` | `8` | 自动续写默认上限（1–50；`settings.json` 可覆盖） |
 | `continuePrompt` | 内置中文续写提示 | 自动续写消息内容（`settings.json` 可覆盖） |
 | `usageFile` | `~/.dsh/.dshw-usage.json` | 成本表读取的 DSH 用量文件 |
 | `timezone` | `Asia/Shanghai` | 成本表按天统计的时区 |
 
-运行期设置保存在 `<root>/settings.json`：`mode`、`enabled`、`autoContinue`、`maxContinuations`、`continuePrompt`。
+运行期设置保存在 `<root>/settings.json`：`mode`、`enabled`、`autoContinue`、`maxContinuations`、`continuePrompt`、`workerProvider`、`workerModel`；总目标在 `<root>/goal.json`。
 
 ## 设置页接口（same-origin，受 DSH 认证保护）
 
 - `GET /bigfatfish/api/state` → 当前状态（`mode`、`enabled`、`autoContinue`、`counts`、`tasks`、`root` 等）
 - `POST /bigfatfish/api/settings` → body 可含 `enabled`、`autoContinue`、`maxContinuations`、`continuePrompt`、`mode`，保存后返回最新 state
 - `POST /bigfatfish/api/mode` → body `{"mode":"qwen"|"self"}`
+- `GET /bigfatfish/api/models` → 列出 DSH 已注册的 provider / 模型（`?refresh=1` 强制刷新）与当前 worker 选择
+- `GET /bigfatfish/api/goal` / `POST /bigfatfish/api/goal` → 读取 / 保存总目标（`{"text","deadline","accept"}`，`{"clear":true}` 清空）
 - 兼容别名：`/foreman/api/state`、`/foreman/api/mode`、`/foreman/api/settings`
 
 ## 典型流程
@@ -77,9 +86,10 @@
 
 - **worker 活跃时不要重载 / 重装本插件**：会 dispose 插件实例，运行中的 worker 会话可能被中止（`aborted/disposed`）；等 worker 结束或回报后再重载、升级。
 - 「一任务一卡、只把卡发给执行组」的上下文隔离是流程约定，不是硬隔离。
-- 自动续写只覆盖 `qwen` 模式千问 worker 的 `max-tokens` 结束；其他错误或中止不会自动续。
+- 自动续写只覆盖 `qwen` 模式（指定模型 worker）的插件 worker 会话的 `max-tokens` 结束；其他错误 / 中止、主脑会话、`self` 子代理不会自动续。
+- 总目标目前是「持久化 + 注入任务卡 / worker prompt / 自动唤醒」；建卡与验收仍由主脑 Agent 发起，插件不会自己凭空生成任务。外部 API 模型必须先由 DSH 配置好 provider / 密钥，插件只做选择与调度。
 - 本地千问 token 计量扫描 `~/.dsh/sessions` 的 assistant usage（含缓存读）；节省金额是粗估（不分输入/输出/缓存价差）。
-- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License。
+- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker。
 
 ## License
 

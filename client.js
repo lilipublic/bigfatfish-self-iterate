@@ -34,8 +34,17 @@ window.__ModuleLoader__.load({
       small: { fontSize: 11.5, opacity: 0.65 },
       evidence: { marginTop: 6, fontSize: 12, opacity: 0.82, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
       err: { color: 'var(--dsw-alias-danger, #ff6b6b)', fontSize: 12.5, margin: '6px 0' },
+      ok: { color: 'var(--dsw-alias-success, #2fb98a)', fontSize: 12 },
       btn: { border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 11px', cursor: 'pointer', font: 'inherit', fontSize: 12.5 },
       btnPrimary: { border: '1px solid var(--dsw-alias-accent, #4f8ef7)', background: 'var(--dsw-alias-bg-accent-subtle, rgba(79,142,247,.12))', color: 'inherit', borderRadius: 8, padding: '4px 11px', cursor: 'pointer', font: 'inherit', fontSize: 12.5, fontWeight: 600 },
+      panel: { border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.25))', borderRadius: 10, padding: '11px 12px', marginBottom: 12, background: 'var(--dsw-alias-bg-secondary, rgba(128,128,128,.04))' },
+      panelHead: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', marginBottom: 4 },
+      panelTitle: { fontWeight: 650, fontSize: 13.5 },
+      textarea: { width: '100%', boxSizing: 'border-box', resize: 'vertical', minHeight: 64, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', borderRadius: 8, padding: '7px 9px', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12.5, lineHeight: 1.55 },
+      input: { flex: 1, minWidth: 160, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', borderRadius: 8, padding: '5px 9px', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12.5 },
+      select: { flex: 1, minWidth: 240, maxWidth: '100%', border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', borderRadius: 8, padding: '5px 9px', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12.5 },
+      row: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 },
+      goalRow: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 },
     };
 
     function Badge({ status }) {
@@ -53,8 +62,14 @@ window.__ModuleLoader__.load({
 
     function ForemanPanel() {
       const [state, setState] = useState(null);
+      const [models, setModels] = useState(null);
+      const [modelsErr, setModelsErr] = useState('');
       const [busy, setBusy] = useState(false);
       const [err, setErr] = useState('');
+      const [goalText, setGoalText] = useState('');
+      const [goalDeadline, setGoalDeadline] = useState('');
+      const [goalAccept, setGoalAccept] = useState('');
+      const [goalMsg, setGoalMsg] = useState('');
 
       const load = useCallback(async () => {
         try {
@@ -71,9 +86,30 @@ window.__ModuleLoader__.load({
         return () => clearInterval(t);
       }, [load]);
 
+      const loadModels = useCallback(async (force) => {
+        setModelsErr('');
+        try {
+          const r = await fetch('/bigfatfish/api/models' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
+          const j = await r.json();
+          if (!j.ok) throw new Error(j.error || '读取模型列表失败');
+          setModels(j);
+        } catch (e) { setModelsErr(String(e.message || e)); }
+      }, []);
+
+      useEffect(() => { loadModels(false); }, [loadModels]);
+
+      const goalStamp = state && state.goal ? (state.goal.updatedAt || '') : '';
+      useEffect(() => {
+        const g = state && state.goal;
+        if (!g) return;
+        setGoalText(g.text || '');
+        setGoalDeadline(g.deadline || '');
+        setGoalAccept(g.accept || '');
+      }, [goalStamp]);
+
       async function patchSettings(patch) {
         if (busy) return;
-        setBusy(true); setErr('');
+        setBusy(true); setErr(''); setGoalMsg('');
         try {
           const r = await fetch('/bigfatfish/api/settings', {
             method: 'POST', headers: { 'content-type': 'application/json' },
@@ -89,6 +125,27 @@ window.__ModuleLoader__.load({
         if (busy || !state || state.mode === mode) return;
         await patchSettings({ mode });
       }
+      async function postGoal(body) {
+        if (busy) return;
+        setBusy(true); setErr(''); setGoalMsg('');
+        try {
+          const r = await fetch('/bigfatfish/api/goal', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const j = await r.json();
+          if (!j.ok) throw new Error(j.error || '保存目标失败');
+          setState(j);
+          setGoalMsg(body && body.clear ? '目标已清空' : '目标已保存');
+        } catch (e) { setErr(String(e.message || e)); }
+        setBusy(false);
+      }
+      async function chooseWorker(value) {
+        let wp = '', wm = '';
+        try { const p = JSON.parse(value); wp = p[0] || ''; wm = p[1] || ''; } catch { return; }
+        if (!wp || !wm) return;
+        await patchSettings({ workerProvider: wp, workerModel: wm, mode: 'qwen' });
+      }
 
       if (!state) {
         return h('div', { style: ui.wrap },
@@ -98,17 +155,26 @@ window.__ModuleLoader__.load({
 
       const counts = state.counts || {};
       const tasks = state.tasks || [];
+      const goal = state.goal || { text: '', deadline: '', accept: '', updatedAt: '' };
+      const modelOpts = [];
+      if (models && Array.isArray(models.models)) {
+        for (const m of models.models) if (m.model) modelOpts.push(m);
+      }
+      const curVal = JSON.stringify([state.workerProvider, state.workerModel]);
+      if (!modelOpts.some((m) => m.provider === state.workerProvider && m.model === state.workerModel)) {
+        modelOpts.unshift({ provider: state.workerProvider, providerName: '当前', model: state.workerModel, name: '当前选择' });
+      }
       return h('div', { style: ui.wrap },
         h('div', { style: ui.head },
           h('div', { style: ui.title }, '大肥鱼 · 自我迭代'),
           h('span', { style: ui.muted }, state.enabled ? '运行中' : '已停止'),
-          h('span', { style: ui.muted }, state.mode === 'self' ? '· 同模型子代理' : '· 千问执行组'),
+          h('span', { style: ui.muted }, state.mode === 'self' ? '· 同模型子代理' : '· 指定模型执行组'),
           h('button', {
             onClick: load, disabled: busy,
             style: { marginLeft: 'auto', border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', borderRadius: 7, padding: '3px 10px', cursor: 'pointer' },
           }, '刷新')
         ),
-        h('div', { style: ui.sub }, '大肥鱼（主脑 / 当前会话模型）负责建卡、派活、验收；执行组有两种形态：指挥千问，或指挥同一个大肥鱼模型的子代理。'),
+        h('div', { style: ui.sub }, '大肥鱼（主脑 / 当前会话模型）负责定目标、建卡、派活、验收；执行组可以是你在下面选定的模型（千问 / GPT / 大肥鱼 …），也可以是同一个主脑模型的 fresh 子代理。'),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
           h('button', {
             style: state.enabled ? ui.btn : ui.btnPrimary,
@@ -119,20 +185,58 @@ window.__ModuleLoader__.load({
             onClick: () => patchSettings({ autoContinue: !state.autoContinue }), disabled: busy,
           }, '自动续写：' + (state.autoContinue ? '开' : '关')),
           h('span', { style: ui.muted }, state.enabled
-            ? ('插件已启用' + (state.mode === 'qwen' && state.autoContinue ? '；千问 worker 输出到上限会自动续写（≤' + state.maxContinuations + ' 次）' : '；当前不会自动续写'))
+            ? ('插件已启用' + (state.mode === 'qwen' && state.autoContinue ? '；worker 输出到上限会自动续写（≤' + state.maxContinuations + ' 次）' : '；当前不会自动续写'))
             : '插件已停止：自动续写与自动唤醒已暂停，派活被拒绝')
         ),
         err ? h('div', { style: ui.err }, err) : null,
+        h('div', { style: ui.panel },
+          h('div', { style: ui.panelHead },
+            h('div', { style: ui.panelTitle }, '🎯 自我迭代总目标'),
+            h('span', { style: ui.muted }, goal.updatedAt ? ('更新于 ' + fmtTime(goal.updatedAt)) : '尚未设置')
+          ),
+          h('div', { style: { ...ui.muted, marginBottom: 8 } }, '总目标会写进每张任务卡、worker prompt 与自动唤醒提示：worker 和主脑都围绕它对齐。'),
+          h('textarea', {
+            style: ui.textarea, rows: 3, value: goalText,
+            placeholder: '例如：在 2027-01-04 前，把 engine-2060 的自研引擎做到 …（越可量化越好）',
+            onChange: (e) => setGoalText(e.target.value), disabled: busy,
+          }),
+          h('div', { style: ui.goalRow },
+            h('input', { style: ui.input, value: goalDeadline, placeholder: '期限（可选，如 2027-01-04 08:50）', onChange: (e) => setGoalDeadline(e.target.value), disabled: busy }),
+            h('input', { style: ui.input, value: goalAccept, placeholder: '达成标准 / 验收口径（可选）', onChange: (e) => setGoalAccept(e.target.value), disabled: busy })
+          ),
+          h('div', { style: ui.row },
+            h('button', { style: ui.btnPrimary, onClick: () => postGoal({ text: goalText, deadline: goalDeadline, accept: goalAccept }), disabled: busy }, '保存目标'),
+            h('button', { style: ui.btn, onClick: () => postGoal({ clear: true }), disabled: busy }, '清空目标'),
+            goalMsg ? h('span', { style: ui.ok }, goalMsg) : null
+          )
+        ),
+        h('div', { style: ui.panel },
+          h('div', { style: ui.panelHead },
+            h('div', { style: ui.panelTitle }, '🧩 执行组模型（worker）'),
+            h('span', { style: ui.muted }, state.workerProvider + ' / ' + state.workerModel)
+          ),
+          h('div', { style: { ...ui.muted, marginBottom: 8 } }, '可选 GPT / DeepSeek 大肥鱼 / 千问 等任意 DSH 已配置模型。外部 API Key、Base URL 请先在 DSH 的模型 / 供应商设置里配置，这里会自动列出；插件本身不保存密钥。'),
+          h('div', { style: ui.row },
+            h('select', {
+              style: ui.select, value: curVal, onChange: (e) => chooseWorker(e.target.value), disabled: busy || !state.enabled,
+            }, modelOpts.map((m) => h('option', { key: m.provider + '::' + m.model, value: JSON.stringify([m.provider, m.model]) },
+              (m.providerName || m.provider) + ' · ' + (m.name || m.model) + '  [' + m.provider + '/' + m.model + ']'
+            ))),
+            h('button', { style: ui.btn, onClick: () => loadModels(true), disabled: busy }, '刷新模型列表'),
+            models && models.errors && models.errors.length ? h('span', { style: ui.muted }, '枚举失败: ' + models.errors.map((e) => e.provider).join(', ')) : null
+          ),
+          modelsErr ? h('div', { style: ui.err }, modelsErr) : null
+        ),
         h('div', { style: ui.grid },
           h('button', { style: ui.modeCard(state.mode === 'qwen'), onClick: () => setMode('qwen'), disabled: busy },
-            h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'qwen' ? '● ' : '○ ') + '主脑 → 千问执行组'),
-            h('div', { style: { fontSize: 12, opacity: 0.78 } }, '大肥鱼/主脑指挥本地千问干活。'),
+            h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'qwen' ? '● ' : '○ ') + '主脑 → 指定模型执行组'),
+            h('div', { style: { fontSize: 12, opacity: 0.78 } }, '大肥鱼/主脑指挥你选定的 worker 模型干活（GPT / DeepSeek / 千问 …）。'),
             h('div', { style: ui.muted, marginTop: 5 }, 'worker：' + state.workerProvider + ' / ' + state.workerModel + ' · 到上限自动续写')
           ),
           h('button', { style: ui.modeCard(state.mode === 'self'), onClick: () => setMode('self'), disabled: busy },
-            h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'self' ? '● ' : '○ ') + '主脑 → 自我迭代'),
-            h('div', { style: { fontSize: 12, opacity: 0.78 } }, '同一个主脑模型派生 fresh 子代理来干活，不需要本地千问。'),
-            h('div', { style: ui.muted, marginTop: 5 }, 'worker：继承主控当前 provider / model · 无需千问')
+            h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'self' ? '● ' : '○ ') + '主脑 → 自我迭代（同模型子代理）'),
+            h('div', { style: { fontSize: 12, opacity: 0.78 } }, '用当前会话同一个模型派生 fresh 子代理来干活，不需要额外 worker 模型。'),
+            h('div', { style: ui.muted, marginTop: 5 }, 'worker：继承主控当前 provider / model')
           )
         ),
         h('div', { style: ui.statRow },
