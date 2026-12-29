@@ -639,30 +639,52 @@ export function apply(ctx, config = {}) {
     const sel = selectReviewerModel(t, opts, opts.exec);
     if (!sel || !sel.provider || !sel.model) return { ok: false, text: '无法确定评审模型（provider/model）' };
     const sys = '你是独立只读代码评审员（reviewer），没有文件写入能力。只依据任务卡/验收线和 git diff 评审。必须输出严格 JSON：{"verdict":"clean"|"issues","summary":"...","findings":[{"severity":"high|medium|low","file":"...","line":0,"issue":"..."}]}。发现明确 bug、缺交付、违反验收线、明显风险或作弊时 verdict 必须是 "issues"；只有未发现阻塞问题时才可 "clean"。不要输出 JSON 之外的内容。';
-    let raw = ''; let finishKind = '';
-    try {
-      const options = { provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 4096 };
-      if (sel.reasoningEffort) options.reasoningEffort = sel.reasoningEffort;
-      const stream = llm.stream(options);
-      for await (const ch of stream) {
-        if (!ch) continue;
-        if (ch.type === 'text-delta') raw += String(ch.text || '');
-        else if (ch.type === 'finish') {
-          finishKind = ch.reason && ch.reason.kind ? ch.reason.kind : '';
-          if (finishKind === 'error') throw new Error('llm finish error: ' + JSON.stringify(ch.reason.failure || {}).slice(0, 300));
-          if (finishKind === 'aborted') throw new Error('llm aborted');
+    let raw = ''; let finishKind = ''; let reasoningLen = 0; let usedSel = sel;
+    async function tryStream(attemptSel, opts) {
+      let r = ''; let fk = ''; let rl = 0;
+      try {
+        const options = { provider: attemptSel.provider, model: attemptSel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: opts.maxTokens || 8192 };
+        if (attemptSel.reasoningEffort && opts.useReasoning !== false) options.reasoningEffort = attemptSel.reasoningEffort;
+        const stream = llm.stream(options);
+        for await (const ch of stream) {
+          if (!ch) continue;
+          if (ch.type === 'text-delta') r += String(ch.text || '');
+          else if (ch.type === 'reasoning-delta') rl += String(ch.text || '').length;
+          else if (ch.type === 'finish') {
+            fk = ch.reason && ch.reason.kind ? ch.reason.kind : '';
+            if (fk === 'error') throw new Error('llm finish error: ' + JSON.stringify(ch.reason.failure || {}).slice(0, 300));
+            if (fk === 'aborted') throw new Error('llm aborted');
+          }
         }
-      }
-    } catch (e) { return { ok: false, text: '评审模型调用失败（' + sel.provider + '/' + sel.model + '）: ' + String(e.message || e).slice(0, 400) }; }
+        return { ok: true, raw: r, finishKind: fk, reasoningLen: rl };
+      } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 400) }; }
+    }
+    let attempt = await tryStream(sel, { maxTokens: 8192, useReasoning: true });
+    if (attempt.ok && !attempt.raw.trim() && attempt.finishKind !== 'stop') {
+      const retry = await tryStream(sel, { maxTokens: 8192, useReasoning: false });
+      if (retry.ok) attempt = retry;
+    }
+    if (attempt.ok && !attempt.raw.trim() && sel.model !== 'deepseek-v4-pro') {
+      try {
+        const models = typeof llm.listModels === 'function' ? await llm.listModels(sel.provider) : [];
+        const alt = (models || []).find((m) => m && m.id && m.id !== sel.model && /pro/i.test(m.id));
+        if (alt) {
+          const retry2 = await tryStream({ provider: sel.provider, model: alt.id }, { maxTokens: 8192, useReasoning: false });
+          if (retry2.ok && retry2.raw.trim()) { attempt = retry2; usedSel = { provider: sel.provider, model: alt.id }; }
+        }
+      } catch {}
+    }
+    if (!attempt.ok) return { ok: false, text: '评审模型调用失败（' + sel.provider + '/' + sel.model + '）: ' + attempt.error };
+    raw = attempt.raw; finishKind = attempt.finishKind; reasoningLen = attempt.reasoningLen;
     const body = raw.trim(); const m = body.match(/\{[\s\S]*\}/); let j = null;
     if (m) { try { j = JSON.parse(m[0]); } catch {} }
     if (!j || !j.verdict) {
-      t.review = { verdict: 'error', commit: head, reviewedAt: new Date().toISOString(), provider: sel.provider, model: sel.model, summary: 'reviewer output not parseable as JSON', raw: raw.slice(0, 2000) };
+      t.review = { verdict: 'error', commit: head, reviewedAt: new Date().toISOString(), provider: usedSel.provider, model: usedSel.model, summary: 'reviewer output not parseable as JSON', raw: raw.slice(0, 2000), finishKind, reasoningLen };
       try { saveTask(root, t, readGoal()); } catch {}
-      return { ok: false, text: '评审输出无法解析为 JSON（provider ' + sel.provider + '/' + sel.model + '）。raw: ' + body.slice(0, 300) };
+      return { ok: false, text: '评审输出无法解析为 JSON（provider ' + usedSel.provider + '/' + usedSel.model + '，finish=' + finishKind + '，reasoningChars=' + reasoningLen + '）。raw: ' + body.slice(0, 300) };
     }
     const verdict = j.verdict === 'clean' ? 'clean' : 'issues';
-    t.review = { verdict, commit: head, base, provider: sel.provider, model: sel.model, summary: String(j.summary || '').slice(0, 1000), findings: Array.isArray(j.findings) ? j.findings.slice(0, 20) : [], reviewedAt: new Date().toISOString(), diffBytes: fullDiff.length, truncated };
+    t.review = { verdict, commit: head, base, provider: usedSel.provider, model: usedSel.model, summary: String(j.summary || '').slice(0, 1000), findings: Array.isArray(j.findings) ? j.findings.slice(0, 20) : [], reviewedAt: new Date().toISOString(), diffBytes: fullDiff.length, truncated };
     t.headCommit = head;
     saveTask(root, t, readGoal());
     return { ok: true, verdict, review: t.review, head };

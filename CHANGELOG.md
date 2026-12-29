@@ -6,6 +6,12 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.2 · 2026-12-29 — 评审模型空输出容错（推理预算耗尽 / 空文本时自动重试与回退）
+- 独立评审看到的空输出（raw 为空）会记录 `finishKind` 与 `reasoningChars` 诊断；评审 `maxTokens` 从 4096 提到 8192
+- 若首轮空输出且 finish 非 stop（推理把输出预算吃光）：自动去掉 `reasoningEffort` 重试一次
+- 若仍为空且同 provider 目录里有 `*pro*` 模型（如 `deepseek-account/deepseek-v4-pro`）：自动回退到该模型复核，review 记录实际使用的 provider/model
+- 实测：`deepseek-account/deepseek-flash` 对 D3.9c v3 返回空文本；手动回退 `deepseek-account/deepseek-v4-pro` 得 clean · commit 97b40ca 并成功验收合并
+
 ## v0.9.1 · 2026-12-29 — 修复 Windows 沙箱下隔离 worktree 的 worker cwd
 - worker 会话 cwd 保持 `D:\HarnessWork`，不再直接设为 worktree 路径：Windows 沙箱对工作目录做 workspace grant 时对 `D:\HarnessWork` 下新建子目录报 Win32 5 访问拒绝，导致所有 pwsh 命令无法运行
 - worktree 仍作为独立 git worktree/branch 存在；提示 / worker 卡改为要求用绝对路径（或 `Set-Location` / `git -C`）在 worktree 内改文件与 `git commit`
