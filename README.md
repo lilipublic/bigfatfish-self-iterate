@@ -1,4 +1,4 @@
-# 包工头 · dsh-foreman
+# 大肥鱼 · 自我迭代（BigFatFish Self-Iterate）
 
 DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（我）当包工头，本地 Qwen4-35B 当执行组。
 
@@ -23,6 +23,13 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 - **`qwen`（主脑 → 千问）**：`foreman_spawn_worker` 用 `workerProvider` / `workerModel` 开 fresh worker，默认 `qwen4-local` / `kvmem-polystrata-qwen4`（8083，本机 Qwen4）。主脑（DeepSeek 或任意云端大脑）负责建卡、派活、验收；千问只干活。
 - **`self`（主脑 → 自我迭代）**：不需要本地千问。`foreman_spawn_worker` 读取**主控当前会话的 `agent.model.current()`**（缺失时回退 `agentDefaultModel.currentSelection()`），用**同一个 provider / model** 开 fresh 子代理当 worker；主脑指挥“另一个自己/子代理”干活。适合只有云端模型、没有 8083 的机器。
 - 模式持久化在 `<root>/settings.json`（`{"mode":"qwen"|"self"}`，默认由 `config.defaultMode` 决定，默认 `qwen`）。切换只影响**之后** spawn 的 worker，不改变已经在跑的 worker。子代理同样受 `maxContinuations`/自动续写（另装 `dsh-auto-continue`）等现有机制保护。
+
+## 启用/停止 + 自动续写（v0.4.0）
+
+- **一键启用/停止插件**：设置页顶部「⏸ 停止插件 / ▶ 启用插件」写入 `<root>/settings.json` 的 `enabled`。停止后：自动续写停止、`reported/blocked` 自动唤醒停止、`foreman_spawn_worker` 拒绝派活；任务看板仍可查看，可随时重新启用。
+- **内建自动续写**（不再需要另装 `dsh-auto-continue`）：只有在 `enabled=true`、`mode=qwen`、`autoContinue=true` 且这次请求的 provider 是 `workerProvider`（或含 `qwen`，即千问 worker）时，若 `agent/request-finish` 的 reason 为 `max-tokens`，插件等 agent idle 后自动 `followup` 一条续写消息（`source.kind='bigfatfish-continue'`）：从断点继续写、不重复已输出内容、写文件/代码时继续工具调用直到任务完成。
+- 连续续写上限 `maxContinuations`（默认 8，可在 settings/配置改）；正常 `stop`/`tool-calls` 后计数清零；等待期间有新的用户/上下文消息插入或取消则不再补发。
+- 只对千问 worker 生效：主脑自己的云端会话、self 模式的同模型子代理不会自动续写（避免多花钱/递归）。
 
 ## 界面（v0.3.0）
 

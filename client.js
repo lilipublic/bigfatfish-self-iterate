@@ -1,4 +1,4 @@
-/* dsh-foreman client half — Settings → 包工头 · 自动优化 */
+/* BigFatFish self-iterate client half — Settings → 大肥鱼 · 自我迭代 */
 window.__ModuleLoader__.load({
   id: '@lilipublic/dsh-foreman',
   factory(require) {
@@ -34,6 +34,8 @@ window.__ModuleLoader__.load({
       small: { fontSize: 11.5, opacity: 0.65 },
       evidence: { marginTop: 6, fontSize: 12, opacity: 0.82, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
       err: { color: 'var(--dsw-alias-danger, #ff6b6b)', fontSize: 12.5, margin: '6px 0' },
+      btn: { border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 11px', cursor: 'pointer', font: 'inherit', fontSize: 12.5 },
+      btnPrimary: { border: '1px solid var(--dsw-alias-accent, #4f8ef7)', background: 'var(--dsw-alias-bg-accent-subtle, rgba(79,142,247,.12))', color: 'inherit', borderRadius: 8, padding: '4px 11px', cursor: 'pointer', font: 'inherit', fontSize: 12.5, fontWeight: 600 },
     };
 
     function Badge({ status }) {
@@ -56,7 +58,7 @@ window.__ModuleLoader__.load({
 
       const load = useCallback(async () => {
         try {
-          const r = await fetch('/foreman/api/state', { cache: 'no-store' });
+          const r = await fetch('/bigfatfish/api/state', { cache: 'no-store' });
           const j = await r.json();
           if (!j.ok) throw new Error(j.error || '读取失败');
           setState(j); setErr('');
@@ -69,24 +71,28 @@ window.__ModuleLoader__.load({
         return () => clearInterval(t);
       }, [load]);
 
-      async function setMode(mode) {
-        if (busy || !state || state.mode === mode) return;
+      async function patchSettings(patch) {
+        if (busy) return;
         setBusy(true); setErr('');
         try {
-          const r = await fetch('/foreman/api/mode', {
+          const r = await fetch('/bigfatfish/api/settings', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode }),
+            body: JSON.stringify(patch),
           });
           const j = await r.json();
-          if (!j.ok) throw new Error(j.error || '切换失败');
+          if (!j.ok) throw new Error(j.error || '保存失败');
           setState(j);
         } catch (e) { setErr(String(e.message || e)); }
         setBusy(false);
       }
+      async function setMode(mode) {
+        if (busy || !state || state.mode === mode) return;
+        await patchSettings({ mode });
+      }
 
       if (!state) {
         return h('div', { style: ui.wrap },
-          h('div', { style: ui.head }, h('div', { style: ui.title }, '包工头 · 自动优化')),
+          h('div', { style: ui.head }, h('div', { style: ui.title }, '大肥鱼 · 自我迭代')),
           err ? h('div', { style: ui.err }, err) : h('div', { style: ui.muted }, '读取任务看板中…'));
       }
 
@@ -94,27 +100,41 @@ window.__ModuleLoader__.load({
       const tasks = state.tasks || [];
       return h('div', { style: ui.wrap },
         h('div', { style: ui.head },
-          h('div', { style: ui.title }, '包工头 · 自动优化'),
-          h('span', { style: ui.muted }, 'dsh-foreman ' + (state.mode === 'self' ? '· 自我迭代' : '· 千问执行组')),
+          h('div', { style: ui.title }, '大肥鱼 · 自我迭代'),
+          h('span', { style: ui.muted }, state.enabled ? '运行中' : '已停止'),
+          h('span', { style: ui.muted }, state.mode === 'self' ? '· 同模型子代理' : '· 千问执行组'),
           h('button', {
             onClick: load, disabled: busy,
             style: { marginLeft: 'auto', border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', borderRadius: 7, padding: '3px 10px', cursor: 'pointer' },
           }, '刷新')
         ),
-        h('div', { style: ui.sub }, '主脑（大肥鱼 / 当前会话模型）负责建卡、派活、验收；执行组有两种形态，切换只影响之后新 spawn 的 worker。'),
+        h('div', { style: ui.sub }, '大肥鱼（主脑 / 当前会话模型）负责建卡、派活、验收；执行组有两种形态：指挥千问，或指挥同一个大肥鱼模型的子代理。'),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
+          h('button', {
+            style: state.enabled ? ui.btn : ui.btnPrimary,
+            onClick: () => patchSettings({ enabled: !state.enabled }), disabled: busy,
+          }, state.enabled ? '⏸ 停止插件' : '▶ 启用插件'),
+          h('button', {
+            style: ui.btn,
+            onClick: () => patchSettings({ autoContinue: !state.autoContinue }), disabled: busy,
+          }, '自动续写：' + (state.autoContinue ? '开' : '关')),
+          h('span', { style: ui.muted }, state.enabled
+            ? ('插件已启用' + (state.mode === 'qwen' && state.autoContinue ? '；千问 worker 输出到上限会自动续写（≤' + state.maxContinuations + ' 次）' : '；当前不会自动续写'))
+            : '插件已停止：自动续写与自动唤醒已暂停，派活被拒绝')
+        ),
+        err ? h('div', { style: ui.err }, err) : null,
         h('div', { style: ui.grid },
           h('button', { style: ui.modeCard(state.mode === 'qwen'), onClick: () => setMode('qwen'), disabled: busy },
             h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'qwen' ? '● ' : '○ ') + '主脑 → 千问执行组'),
             h('div', { style: { fontSize: 12, opacity: 0.78 } }, '大肥鱼/主脑指挥本地千问干活。'),
-            h('div', { style: ui.muted, marginTop: 5 }, 'worker：' + state.workerProvider + ' / ' + state.workerModel)
+            h('div', { style: ui.muted, marginTop: 5 }, 'worker：' + state.workerProvider + ' / ' + state.workerModel + ' · 到上限自动续写')
           ),
           h('button', { style: ui.modeCard(state.mode === 'self'), onClick: () => setMode('self'), disabled: busy },
             h('div', { style: { fontWeight: 650, marginBottom: 3 } }, (state.mode === 'self' ? '● ' : '○ ') + '主脑 → 自我迭代'),
             h('div', { style: { fontSize: 12, opacity: 0.78 } }, '同一个主脑模型派生 fresh 子代理来干活，不需要本地千问。'),
-            h('div', { style: ui.muted, marginTop: 5 }, 'worker：继承主控当前 provider / model')
+            h('div', { style: ui.muted, marginTop: 5 }, 'worker：继承主控当前 provider / model · 无需千问')
           )
         ),
-        err ? h('div', { style: ui.err }, err) : null,
         h('div', { style: ui.statRow },
           h('span', { style: ui.statChip }, '任务 ' + state.total),
           Object.keys(STATUS).map((k) => h('span', { key: k, style: ui.statChip }, STATUS[k].label + ' ' + (counts[k] || 0)))

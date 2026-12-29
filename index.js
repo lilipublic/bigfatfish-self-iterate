@@ -226,6 +226,7 @@ export function apply(ctx, config = {}) {
 
   // --- executor mode: qwen = 主脑指挥本地千问; self = 主脑指挥同模型子代理（自我迭代） ---
   const MODES = ['qwen', 'self'];
+  const DEFAULT_CONTINUE_PROMPT = '上一轮回答因达到输出 token 上限被截断。请立即从中断处继续：紧接着已输出内容的最后一个字符继续写，不要重复已经输出的内容，不要重新开头、复述前文或总结。如果刚才正在写文件或代码，直接在断点续写或继续调用工具，直到当前任务真正完成。';
   const settingsFile = path.join(root, 'settings.json');
   function readMode() {
     try {
@@ -242,6 +243,40 @@ export function apply(ctx, config = {}) {
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
     return mode;
+  }
+  function readSettings() {
+    let j = {};
+    try { j = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {}; } catch {}
+    const mode = MODES.includes(j.mode) ? j.mode : (cfg.defaultMode === 'self' ? 'self' : 'qwen');
+    const enabled = j.enabled !== false;
+    const autoContinue = j.autoContinue !== false;
+    const mc = Number(j.maxContinuations != null ? j.maxContinuations : (cfg.maxContinuations != null ? cfg.maxContinuations : 8));
+    const maxContinuations = Number.isInteger(mc) && mc >= 1 && mc <= 50 ? mc : 8;
+    const cp = typeof j.continuePrompt === 'string' && j.continuePrompt.trim()
+      ? j.continuePrompt : (typeof cfg.continuePrompt === 'string' && cfg.continuePrompt.trim() ? cfg.continuePrompt : DEFAULT_CONTINUE_PROMPT);
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp };
+  }
+  function readEnabled() { return readSettings().enabled; }
+  async function writeSettings(patch) {
+    let j = {};
+    try { j = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {}; } catch {}
+    const p = patch && typeof patch === 'object' ? patch : {};
+    if (p.mode != null) {
+      if (!MODES.includes(String(p.mode))) throw new Error('mode 必须是 qwen 或 self');
+      j.mode = String(p.mode);
+    }
+    if (p.enabled != null) j.enabled = !!p.enabled;
+    if (p.autoContinue != null) j.autoContinue = !!p.autoContinue;
+    if (p.maxContinuations != null) {
+      const n = Number(p.maxContinuations);
+      if (!Number.isInteger(n) || n < 1 || n > 50) throw new Error('maxContinuations 必须是 1-50 的整数');
+      j.maxContinuations = n;
+    }
+    if (typeof p.continuePrompt === 'string' && p.continuePrompt.trim()) j.continuePrompt = p.continuePrompt.slice(0, 2000);
+    j.updatedAt = new Date().toISOString();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
+    return readSettings();
   }
   function modeLabel(mode) {
     return mode === 'self' ? '自我迭代（同模型子代理）' : '主脑 → 千问执行组';
@@ -270,8 +305,11 @@ export function apply(ctx, config = {}) {
     const counts = {};
     for (const s of STATUSES) counts[s] = 0;
     for (const t of tasks) if (counts[t.status] != null) counts[t.status] += 1;
+    const settings = readSettings();
     return {
-      ok: true, mode: readMode(), modes: [
+      ok: true, mode: settings.mode, enabled: settings.enabled, autoContinue: settings.autoContinue,
+      maxContinuations: settings.maxContinuations,
+      modes: [
         { id: 'qwen', label: modeLabel('qwen') },
         { id: 'self', label: modeLabel('self') },
       ],
@@ -387,11 +425,11 @@ export function apply(ctx, config = {}) {
           saveTask(root, t);
           try {
             const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
-            if ((t.status === 'reported' || t.status === 'blocked') && t.leadSessionId && callerId !== String(t.leadSessionId)) {
+            if (readEnabled() && (t.status === 'reported' || t.status === 'blocked') && t.leadSessionId && callerId !== String(t.leadSessionId)) {
               const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
               const lead = ag && typeof ag.get === 'function' ? ag.get(t.leadSessionId) : undefined;
               if (lead && typeof lead.followup === 'function') {
-                const wid = String(t.worker || '').replace('Qwen4 fresh ', '').trim();
+                const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
                 lead.followup({ role: 'user', content: [{ type: 'text', text: '【包工头自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' }], source: { kind: 'user' }, id: crypto.randomUUID() });
               }
             }
@@ -415,6 +453,7 @@ export function apply(ctx, config = {}) {
           const leadId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
           if (leadId && spawned.has(leadId)) return { ok: false, text: '拒绝：spawn 出来的 worker 不能再 spawn worker（只有主控能派活）: ' + leadId };
           if (t.leadSessionId && leadId && t.leadSessionId !== leadId) return { ok: false, text: '拒绝：这张任务卡的主控是 ' + t.leadSessionId + '，你不是主控（' + leadId + '）' };
+          if (!readEnabled()) return { ok: false, text: '大肥鱼插件当前为「已停止」状态（settings.json enabled=false）；请在 设置 → 大肥鱼 · 自我迭代 里点「启用插件」后再派活' };
           if (t.status === 'dispatched' && !args.force) return { ok: false, text: '拒绝：任务卡 ' + t.id + ' 已经是 dispatched（可能已有 worker 在跑）；不许重复 spawn。确实要重派请传 force:true' };
           const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
           if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
@@ -598,14 +637,20 @@ export function apply(ctx, config = {}) {
     ctx.on('webserver/request', async (request, response, next) => {
       let u;
       try { u = new URL(request.url || '/', 'http://127.0.0.1'); } catch { return next(); }
-      if (!u.pathname.startsWith('/foreman/api/')) return next();
+      if (!u.pathname.startsWith('/foreman/api/') && !u.pathname.startsWith('/bigfatfish/api/')) return next();
+      const apiPath = u.pathname.replace(/^\/bigfatfish\/api/, '/foreman/api');
       try {
-        if (u.pathname === '/foreman/api/state' && request.method === 'GET') {
+        if (apiPath === '/foreman/api/state' && request.method === 'GET') {
           return sendJson(response, 200, uiState());
         }
-        if (u.pathname === '/foreman/api/mode' && request.method === 'POST') {
+        if (apiPath === '/foreman/api/mode' && request.method === 'POST') {
           const body = await readJsonBody(request);
           writeMode(String(body.mode || ''));
+          return sendJson(response, 200, uiState());
+        }
+        if (apiPath === '/foreman/api/settings' && request.method === 'POST') {
+          const body = await readJsonBody(request);
+          await writeSettings(body);
           return sendJson(response, 200, uiState());
         }
         return sendJson(response, 404, { ok: false, error: 'unknown foreman api' });
@@ -615,5 +660,71 @@ export function apply(ctx, config = {}) {
     });
   } catch (e) {
     try { ctx.logger?.warn?.('foreman ui route failed: ' + String(e?.message || e)); } catch {}
+  }
+
+  // --- integrated auto-continue: only for Qwen workers, only while enabled+mode=qwen+autoContinue ---
+  const autoStates = new WeakMap();
+  function deepFreeze(value) {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      for (const k of Object.keys(value)) deepFreeze(value[k]);
+    }
+    return value;
+  }
+  function makeContinueMessage(text) {
+    return deepFreeze({ id: crypto.randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'bigfatfish-continue' } });
+  }
+  try {
+    ctx.on('agent/request-finish', async (payload, next) => {
+      let action;
+      try { action = await next(); } catch (e) { throw e; }
+      try {
+        const agent = payload && payload.agent;
+        if (!agent) return action;
+        let st = autoStates.get(agent);
+        if (!st) { st = { streak: 0, pending: false, pendingId: 0 }; autoStates.set(agent, st); }
+        const reason = payload.reason;
+        if (!reason || reason.kind !== 'max-tokens') { if (!st.pending) st.streak = 0; return action; }
+        if (action !== undefined) return action;
+        const s = readSettings();
+        const provider = payload.config && payload.config.provider ? String(payload.config.provider) : '';
+        const workerProvider = String(cfg.workerProvider || 'qwen4-local');
+        if (!s.enabled || s.mode !== 'qwen' || !s.autoContinue) return action;
+        // Only Qwen workers (never the cloud/self lead session, never self-mode subagents).
+        if (provider !== workerProvider && !/qwen/i.test(provider)) return action;
+        if (typeof agent.whenIdle !== 'function' || typeof agent.followup !== 'function') return action;
+        st.streak += 1;
+        if (st.streak > s.maxContinuations) {
+          try { ctx.logger?.warn?.('bigfatfish: auto-continue max reached (' + s.maxContinuations + ') for ' + agent.id); } catch {}
+          return action;
+        }
+        st.pending = true; st.pendingId += 1;
+        const myId = st.pendingId, signal = payload.signal, streak = st.streak;
+        Promise.resolve(agent.whenIdle()).then(() => {
+          if (st.pendingId !== myId || !st.pending) return;
+          st.pending = false;
+          if (signal && signal.aborted) return;
+          const s2 = readSettings();
+          if (!s2.enabled || s2.mode !== 'qwen' || !s2.autoContinue) { st.streak = 0; return; }
+          agent.followup(makeContinueMessage(s2.continuePrompt));
+          try { ctx.logger?.info?.('bigfatfish: auto-continue ' + streak + '/' + s2.maxContinuations + ' -> ' + agent.id); } catch {}
+        }).catch((e) => {
+          if (st.pendingId === myId) st.pending = false;
+          try { ctx.logger?.warn?.('bigfatfish auto-continue failed: ' + String(e?.message || e)); } catch {}
+        });
+      } catch (e) {
+        try { ctx.logger?.warn?.('bigfatfish auto-continue handler: ' + String(e?.message || e)); } catch {}
+      }
+      return action;
+    });
+    ctx.on('agent/inbox/inserted', (payload) => {
+      const agent = payload && payload.agent, msg = payload && payload.message;
+      if (!agent || !msg) return;
+      if (msg.source && msg.source.kind === 'bigfatfish-continue') return;
+      const st = autoStates.get(agent);
+      if (st && st.pending) { st.pendingId += 1; st.pending = false; st.streak = 0; }
+    });
+  } catch (e) {
+    try { ctx.logger?.warn?.('bigfatfish auto-continue setup failed: ' + String(e?.message || e)); } catch {}
   }
 }

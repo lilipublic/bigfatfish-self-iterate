@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Foreman · auto optimization",
-    "description": "Task-card and acceptance orchestrator with two executor modes: main brain → local Qwen workers, or main brain → same-model subagents (self-iteration, no Qwen required). Includes a Settings task board with a mode switch, an acceptance gate, a task ledger, and a cost report.",
+    "title": "BigFatFish · Self-Iterate",
+    "description": "BigFatFish auto-optimization plugin: the main brain directs local Qwen workers or same-model subagents (no Qwen required). One-click enable/stop; Qwen workers auto-continue when they hit the output token limit (up to 8 times); Settings task board with mode switch.",
     "detail": "docs/DETAIL.md"
   }
 }
