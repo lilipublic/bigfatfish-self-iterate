@@ -13,9 +13,31 @@ DeepSeek Harness 的本地化 **orchestrator–worker** 插件：云端大脑（
 | foreman_spawn_worker | **开一个全新 Qwen4 worker 会话**（fresh context，qwen4-local → 8083），把任务卡 followup 进去，并自动 attach 到 DSH 的 HarnessWork 工作区（`workspace.attachSession`）| 
 | foreman_attach_workspace | 把已有 session 挂到 HarnessWork 工作区（让 DSH 会话列表能看到它）| 
 | foreman_cost | 云端：.dshw-usage.json 按天×模型 token/记账成本；本地：扫 ~/.dsh/sessions 的 assistant usage（provider local/qwen4-local）按天汇总 新输入/缓存读/输出/合计；粗估省下多少（本地 tokens × 同期云端 deepseek-flash 均价） |
+| foreman_mode | 查看/切换执行组模式：`qwen` = 主脑指挥本地千问（默认）；`self` = 主脑用当前会话同一 provider/model 派生 fresh 子代理（自我迭代，没有千问也能用） |
 
 数据（本地，不联网）：D:/HarnessWork/foreman/tasks/<id>.json + .md + .report.md。
 配置在 cordis.patch.yml 的 foreman 行：root / usageFile / timezone。
+
+## 两种执行组模式（v0.3.0）
+
+- **`qwen`（主脑 → 千问）**：`foreman_spawn_worker` 用 `workerProvider` / `workerModel` 开 fresh worker，默认 `qwen4-local` / `kvmem-polystrata-qwen4`（8083，本机 Qwen4）。主脑（DeepSeek 或任意云端大脑）负责建卡、派活、验收；千问只干活。
+- **`self`（主脑 → 自我迭代）**：不需要本地千问。`foreman_spawn_worker` 读取**主控当前会话的 `agent.model.current()`**（缺失时回退 `agentDefaultModel.currentSelection()`），用**同一个 provider / model** 开 fresh 子代理当 worker；主脑指挥“另一个自己/子代理”干活。适合只有云端模型、没有 8083 的机器。
+- 模式持久化在 `<root>/settings.json`（`{"mode":"qwen"|"self"}`，默认由 `config.defaultMode` 决定，默认 `qwen`）。切换只影响**之后** spawn 的 worker，不改变已经在跑的 worker。子代理同样受 `maxContinuations`/自动续写（另装 `dsh-auto-continue`）等现有机制保护。
+
+## 界面（v0.3.0）
+
+安装后在 DSH **设置 → 包工头**（Settings 的 section，slot `settings.section`）显示“包工头 · 自动优化”面板：
+
+- 两张模式卡片（主脑 → 千问执行组 / 主脑 → 自我迭代），点击即切换并持久化；
+- 任务统计（待派发 / 执行中 / 待验收 / 已通过 / 已退回 / 阻塞）；
+- 任务看板：状态、标题、任务 id、worker、更新时间、是否有回报文件、验收 evidence/note 摘要，每 5 秒刷新。
+
+面板数据来自 Host 端 same-origin JSON 路由（`ctx.on('webserver/request')`，受 DSH 现有认证保护）：
+
+- `GET /foreman/api/state` → `{ ok, mode, counts, total, tasks, workerProvider, workerModel, root, generatedAt }`
+- `POST /foreman/api/mode` body `{"mode":"qwen"|"self"}` → 保存并返回最新 state
+
+注意：本插件是 Host-only + 一个 Client Settings 面板；没有 iframe、没有第二个页面。任务卡仍由主控 Agent 通过 `foreman_*` 工具创建/验收。
 
 ## 包工头工作流
 

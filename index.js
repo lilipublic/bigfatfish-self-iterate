@@ -224,6 +224,78 @@ export function apply(ctx, config = {}) {
   const root = path.resolve(expandHome(cfg.root || '~/HarnessWork/foreman'));
   const spawned = new Map();
 
+  // --- executor mode: qwen = 主脑指挥本地千问; self = 主脑指挥同模型子代理（自我迭代） ---
+  const MODES = ['qwen', 'self'];
+  const settingsFile = path.join(root, 'settings.json');
+  function readMode() {
+    try {
+      const j = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      if (MODES.includes(j.mode)) return j.mode;
+    } catch {}
+    return cfg.defaultMode === 'self' ? 'self' : 'qwen';
+  }
+  function writeMode(mode) {
+    if (!MODES.includes(mode)) throw new Error('mode 必须是 qwen 或 self');
+    let j = {};
+    try { j = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {}; } catch {}
+    j.mode = mode; j.updatedAt = new Date().toISOString();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
+    return mode;
+  }
+  function modeLabel(mode) {
+    return mode === 'self' ? '自我迭代（同模型子代理）' : '主脑 → 千问执行组';
+  }
+  function uiState() {
+    const dir = path.join(root, 'tasks');
+    const tasks = [];
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const t = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+          tasks.push({
+            id: t.id, title: t.title, status: t.status, worker: t.worker || '',
+            createdAt: t.createdAt || '', updatedAt: t.updatedAt || '',
+            leadSessionId: t.leadSessionId || '',
+            evidence: String(t.evidence || '').slice(0, 500),
+            note: String(t.note || '').slice(0, 300),
+            reportExists: fs.existsSync(path.join(root, 'tasks', String(t.id) + '.report.md')),
+            historyTail: Array.isArray(t.history) ? t.history.slice(-3) : [],
+          });
+        } catch {}
+      }
+    } catch {}
+    tasks.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const counts = {};
+    for (const s of STATUSES) counts[s] = 0;
+    for (const t of tasks) if (counts[t.status] != null) counts[t.status] += 1;
+    return {
+      ok: true, mode: readMode(), modes: [
+        { id: 'qwen', label: modeLabel('qwen') },
+        { id: 'self', label: modeLabel('self') },
+      ],
+      counts, total: tasks.length, tasks: tasks.slice(0, 200),
+      workerProvider: cfg.workerProvider || 'qwen4-local',
+      workerModel: cfg.workerModel || 'kvmem-polystrata-qwen4',
+      root, generatedAt: new Date().toISOString(),
+    };
+  }
+  function readJsonBody(req, limit = 32768) {
+    return new Promise((resolve, reject) => {
+      let n = 0; const chunks = [];
+      req.on('data', (c) => { n += c.length; if (n > limit) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+      req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { reject(e); } });
+      req.on('error', reject);
+    });
+  }
+  function sendJson(res, code, obj) {
+    res.statusCode = code;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.setHeader('cache-control', 'no-store');
+    res.end(JSON.stringify(obj));
+  }
+
   const defs = [
     {
       name: 'foreman_task_create',
@@ -348,7 +420,28 @@ export function apply(ctx, config = {}) {
           if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
           const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
           const sid = 'session-' + crypto.randomUUID();
-          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions: { provider: 'qwen4-local', model: 'kvmem-polystrata-qwen4', maxTokens: 8192 } };
+          const mode = readMode();
+          let agentOptions;
+          let workerLabel;
+          if (mode === 'self') {
+            // 自我迭代：用主控当前会话的 provider/model 派生一个 fresh 子代理（不需要本地千问）。
+            let sel = null;
+            try { sel = exec && exec.agent && exec.agent.model && typeof exec.agent.model.current === 'function' ? exec.agent.model.current() : null; } catch {}
+            if (!sel) {
+              try { const adm = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined; sel = adm && typeof adm.currentSelection === 'function' ? adm.currentSelection() : null; } catch {}
+            }
+            if (!sel && exec && exec.agent && exec.agent.options) {
+              sel = { provider: exec.agent.options.provider, model: exec.agent.options.model, reasoningEffort: exec.agent.options.reasoningEffort };
+            }
+            if (!sel || !sel.provider || !sel.model) return { ok: false, text: '自我迭代模式：无法确定主控的 provider/model（当前会话没有模型选择，agentDefaultModel 也没有）' };
+            agentOptions = { provider: sel.provider, model: sel.model, maxTokens: Number(cfg.selfMaxTokens) || 8192 };
+            if (sel.reasoningEffort) agentOptions.reasoningEffort = sel.reasoningEffort;
+            workerLabel = 'Self fresh ' + sid + ' (' + sel.provider + '/' + sel.model + ')';
+          } else {
+            agentOptions = { provider: cfg.workerProvider || 'qwen4-local', model: cfg.workerModel || 'kvmem-polystrata-qwen4', maxTokens: Number(cfg.workerMaxTokens) || 8192 };
+            workerLabel = 'Qwen4 fresh ' + sid;
+          }
+          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
           // ownerCtx = root, not the plugin's fiber: spawned workers must survive plugin reload.
           // rootCtx.agents 会被 Cordis 的 inject 守卫拦住；用 rootCtx.get('agents') 取 root 绑定的那条 traces。
@@ -370,10 +463,10 @@ export function apply(ctx, config = {}) {
           const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
-          t.status = 'dispatched'; t.worker = 'Qwen4 fresh ' + sid; if (leadId) t.leadSessionId = leadId;
+          t.status = 'dispatched'; t.worker = workerLabel; if (leadId) t.leadSessionId = leadId;
           (t.history ||= []).push({ at: new Date().toISOString(), status: 'dispatched', note: 'spawn fresh worker ' + sid });
           saveTask(root, t);
-          return { ok: true, text: '已开新 worker 会话 ' + sid + '（provider qwen4-local / kvmem-polystrata-qwen4，fresh context），任务卡 ' + t.id + ' 已 followup。' + (attached ? ' 已挂到 DSH 的 HarnessWork 工作区列表。' : ' ⚠ 挂工作区失败: ' + attachErr) };
+          return { ok: true, text: '已开新 worker 会话 ' + sid + '（' + modeLabel(mode) + '；' + agentOptions.provider + '/' + agentOptions.model + '，fresh context），任务卡 ' + t.id + ' 已 followup。' + (attached ? ' 已挂到 DSH 的 HarnessWork 工作区列表。' : ' ⚠ 挂工作区失败: ' + attachErr) };
         } catch (e) { return { ok: false, text: 'foreman_spawn_worker 失败: ' + String(e.stack || e.message || e).slice(0, 1200) }; }
       },
     },
@@ -477,6 +570,19 @@ export function apply(ctx, config = {}) {
       output: OUTPUT,
       async execute(args = {}) { try { const days = Math.max(1, Math.min(90, Number(args.days) || 7)); const c = costReport(cfg, days); const lu = scanLocalUsage(cfg, days, root); return { ok: c.ok, text: c.text + '\n\n' + lu.text }; } catch (e) { return { ok: false, text: 'foreman_cost 失败: ' + String(e.message || e) }; } },
     },
+    {
+      name: 'foreman_mode',
+      description: '查看或切换执行组模式：qwen = 主脑指挥本地千问执行组（默认，qwen4-local→8083）；self = 自我迭代，主脑用当前会话同一 provider/model 派生 fresh 子代理来干活（没有千问的机器也能用）。只影响之后 foreman_spawn_worker 派出的 worker，不改变已有 worker。',
+      parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['qwen', 'self'], description: '省略 = 只查看；传 qwen/self = 切换执行组模式' } }, additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}) {
+        try {
+          if (args.mode != null) writeMode(String(args.mode));
+          const mode = readMode();
+          return { ok: true, text: '当前执行组模式：' + mode + '（' + modeLabel(mode) + '）' + (args.mode != null ? '，已保存到 ' + settingsFile : '') + '。只影响之后 spawn 的 worker。' };
+        } catch (e) { return { ok: false, text: 'foreman_mode 失败: ' + String(e.message || e) }; }
+      },
+    },
   ];
 
   for (const def of defs) {
@@ -485,5 +591,29 @@ export function apply(ctx, config = {}) {
     } catch (e) {
       try { ctx.logger?.warn?.('foreman tool skipped: ' + def.name + ': ' + String(e?.message || e)); } catch {}
     }
+  }
+
+  // --- UI backend: same-origin JSON routes consumed by our client.js Settings page ---
+  try {
+    ctx.on('webserver/request', async (request, response, next) => {
+      let u;
+      try { u = new URL(request.url || '/', 'http://127.0.0.1'); } catch { return next(); }
+      if (!u.pathname.startsWith('/foreman/api/')) return next();
+      try {
+        if (u.pathname === '/foreman/api/state' && request.method === 'GET') {
+          return sendJson(response, 200, uiState());
+        }
+        if (u.pathname === '/foreman/api/mode' && request.method === 'POST') {
+          const body = await readJsonBody(request);
+          writeMode(String(body.mode || ''));
+          return sendJson(response, 200, uiState());
+        }
+        return sendJson(response, 404, { ok: false, error: 'unknown foreman api' });
+      } catch (e) {
+        return sendJson(response, 400, { ok: false, error: String(e?.message || e) });
+      }
+    });
+  } catch (e) {
+    try { ctx.logger?.warn?.('foreman ui route failed: ' + String(e?.message || e)); } catch {}
   }
 }
