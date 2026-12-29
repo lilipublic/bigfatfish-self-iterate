@@ -1,10 +1,11 @@
 {
   "name": "@lilipublic/bigfatfish-self-iterate",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "大肥鱼 · 自我迭代：主脑指挥千问或同模型子代理的 DSH 插件 — 任务卡、验收门、自动续写、成本表与设置页看板。",
   "license": "MIT",
+  "author": "冥河老师145 (Bilibili: https://space.bilibili.com/498677379)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lilipublic/bigfatfish-self-iterate.git"
@@ -24,6 +25,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "changelog.json",
+    "CHANGELOG.md",
     "docs",
     "README.md"
   ],

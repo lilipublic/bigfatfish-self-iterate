@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
       const [goalDeadline, setGoalDeadline] = useState('');
       const [goalAccept, setGoalAccept] = useState('');
       const [goalMsg, setGoalMsg] = useState('');
+      const [showAllUpdates, setShowAllUpdates] = useState(false);
 
       const load = useCallback(async () => {
         try {
@@ -164,6 +165,8 @@ window.__ModuleLoader__.load({
       if (!modelOpts.some((m) => m.provider === state.workerProvider && m.model === state.workerModel)) {
         modelOpts.unshift({ provider: state.workerProvider, providerName: '当前', model: state.workerModel, name: '当前选择' });
       }
+      const changelog = Array.isArray(state.changelog) ? state.changelog : [];
+      const updateList = showAllUpdates ? changelog : changelog.slice(0, 5);
       return h('div', { style: ui.wrap },
         h('div', { style: ui.head },
           h('div', { style: ui.title }, '大肥鱼 · 自我迭代'),
@@ -256,7 +259,41 @@ window.__ModuleLoader__.load({
                 'worker: ' + (t.worker || '—') + ' · 更新 ' + fmtTime(t.updatedAt) + (t.reportExists ? ' · 有回报文件' : '')
               ),
               (t.evidence || t.note) ? h('div', { style: ui.evidence }, t.evidence || t.note) : null
-            ))
+            )),
+        h('div', { style: { ...ui.panel, marginTop: 14 } },
+          h('div', { style: ui.panelHead },
+            h('div', { style: ui.panelTitle }, '📜 产品迭代列表'),
+            h('span', { style: ui.muted }, changelog.length
+              ? ('显示 ' + updateList.length + ' / 共 ' + changelog.length + ' 条' + (showAllUpdates ? '（完整名单）' : '（最新 5 条）'))
+              : '暂无记录')
+          ),
+          updateList.length === 0
+            ? h('div', { style: ui.muted }, '还没有迭代记录。')
+            : updateList.map((e) => h('div', { key: e.version || e.title, style: { padding: '7px 0', borderBottom: '1px solid var(--dsw-alias-border, rgba(128,128,128,.14))' } },
+                h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+                  h('span', { style: { fontWeight: 650 } }, 'v' + (e.version || '?')),
+                  e.date ? h('span', { style: ui.small }, e.date) : null,
+                  e.title ? h('span', { style: { fontSize: 12.5 } }, e.title) : null,
+                  e.commit ? h('span', { style: ui.small }, e.commit) : null
+                ),
+                Array.isArray(e.items) && e.items.length
+                  ? h('ul', { style: { margin: '4px 0 0 18px', padding: 0, fontSize: 12, opacity: 0.82, lineHeight: 1.6 } },
+                      e.items.map((it, i) => h('li', { key: i }, it)))
+                  : null
+              )),
+          changelog.length > 5
+            ? h('div', { style: ui.row },
+                h('button', { style: ui.btn, onClick: () => setShowAllUpdates((v) => !v) },
+                  showAllUpdates ? '收起，只看最新 5 条' : ('查看完整名单（' + changelog.length + ' 条）')))
+            : null
+        ),
+        h('div', { style: { ...ui.muted, marginTop: 18, textAlign: 'center', lineHeight: 1.8 } },
+          '制作者：',
+          h('a', { href: 'https://space.bilibili.com/498677379', target: '_blank', rel: 'noreferrer', style: { color: 'inherit', fontWeight: 600 } }, '冥河老师145'),
+          '（B站）',
+          state.version ? (' · v' + state.version) : '',
+          h('div', null, '跨会话通信已内置：foreman_send_message / foreman_list_peers，无需另装 dsh-agent-message')
+        )
       );
     }
 

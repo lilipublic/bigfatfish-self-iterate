@@ -1,5 +1,7 @@
 # 大肥鱼 · 自我迭代（BigFatFish Self-Iterate）
 
+制作者：[冥河老师145](https://space.bilibili.com/498677379)（B站 · UID 498677379）
+
 本地化 orchestrator–worker：主脑（云端 DeepSeek 或当前会话模型）定目标、做规划/验收；执行组有两种形态：**主脑 → 指定模型执行组**（默认，worker 模型可自选：千问 / GPT / DeepSeek 大肥鱼 等 DSH 已配置模型），或 **主脑 → 同模型 fresh 子代理 / 自我迭代**。
 
 ## 工具
@@ -11,6 +13,8 @@
 - **foreman_spawn_worker** — 按当前模式新开一个干净 worker 会话（agents.create, standard preset）并 followup 任务卡 + 总目标；qwen 模式用设置里选定的 workerProvider/workerModel（默认 qwen4-local / kvmem-polystrata-qwen4，设置页或 foreman_worker_set 可改），self 模式用主控当前 `agent.model.current()` 的 provider/model（回退 `agentDefaultModel.currentSelection()`）。自动 workspace.attachSession。插件处于「已停止」时拒绝派活。
 - **foreman_goal_get / foreman_goal_set** — 读取 / 设置「自我迭代总目标」（text / deadline / accept；clear=true 清空），写入 `<root>/goal.json`；总目标会注入任务卡、worker prompt、自动唤醒。
 - **foreman_worker_set** — 列出或选择执行组模型：传 provider + model（必须是 DSH 已注册的模型）写入 settings.json 的 workerProvider/workerModel 并切到 qwen 模式；list=true 只列可用模型。外部 API Key 由 DSH 的模型配置负责，本插件不保存密钥。
+- **foreman_list_peers** — 内置跨会话通信：列出产线任务里的主脑 / worker session id 与在线状态（最近 20 条）。
+- **foreman_send_message** — 内置跨会话通信：`to` + `content`，给主脑或 worker 投递一条 followup 消息（离线自动 resume）。权限：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。无需第三方 `dsh-agent-message`。
 - **foreman_attach_workspace** — 给已存在 session 补挂工作区。
 - **foreman_archive_worker** — 归档用完的 worker 会话（workspaceRegistry.archiveSession，可 undo）。
 - **foreman_mode** — 查看/切换执行组模式：`qwen` 或 `self`；写入 `<root>/settings.json`，只影响之后 spawn 的 worker。
@@ -24,6 +28,8 @@
 - **🧩 执行组模型（worker）**下拉：列出 DSH 所有已注册 provider / model（`ctx.get('llm').listProviders()` / `listModels()`），选择即保存并切到 qwen 模式；可刷新模型列表。外部 API Key / Base URL 在 DSH 自己的模型 / 供应商设置里配置，插件不保存密钥。
 - 两张模式卡片：主脑 → 指定模型执行组；主脑 → 自我迭代（同模型子代理）。点击切换并持久化。
 - 任务统计 + 任务看板（状态、标题、id、worker、更新时间、回报文件提示、验收 evidence/note 摘要），5 秒自动刷新。
+- **📜 产品迭代列表**（v0.7.0）：默认只显示最新 5 条，可点「查看完整名单」展开全部版本；数据来自 `changelog.json`（`state.changelog`），每条含版本/日期/标题/迭代点/commit。
+- 页脚制作者：冥河老师145（B站，链接 space.bilibili.com/498677379）；显示当前版本号与「跨会话通信已内置」。
 - Host 路由（same-origin，受 DSH 认证保护）：
   - `GET /bigfatfish/api/state`（含 mode/enabled/workerProvider/workerModel/goal/tasks）
   - `GET /bigfatfish/api/models`（`?refresh=1` 强制刷新）
@@ -49,3 +55,9 @@
 - 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（均价，不分输入/输出/缓存价差）。
 - 总目标只负责「定下来 + 注入 + 提醒」；不会自动生成任务卡或自动验收（那仍由主脑 Agent 做）。
 - 外部 API 模型必须先由 DSH 配置 provider / API Key；模型目录枚举失败的 provider 会在下拉旁提示，且不能用它当 worker。
+- 内置跨会话通信只覆盖「大肥鱼产线的主脑 ↔ 其 worker」；不是 `dsh-agent-message` 的全功能替代（不含任意会话发现、steer/inject、投递回执、原生消息卡片）；需要这些时仍可另装 `dsh-agent-message`，两者可共存。
+
+## 产品迭代列表 / 每次新项目都要有（工作区约定）
+
+- 每个新项目 / 新版本都要维护产品迭代列表：机读 `changelog.json` + 人读 `CHANGELOG.md`，且在产品 UI 里展示（默认最新 5 条，可展开完整名单）。
+- 制作者署名统一写 B站名：**冥河老师145**（UID 498677379）。

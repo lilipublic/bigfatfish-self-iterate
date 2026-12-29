@@ -5,9 +5,20 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
 export const name = 'bigfatfish-self-iterate';
 export const inject = ['tools'];
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+let PKG_META = {};
+try { PKG_META = JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')) || {}; } catch {}
+function readChangelog() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(HERE, 'changelog.json'), 'utf8'));
+    return Array.isArray(j) ? j : (Array.isArray(j.entries) ? j.entries : []);
+  } catch { return []; }
+}
 
 const STATUSES = ['created', 'dispatched', 'reported', 'accepted', 'rejected', 'blocked'];
 
@@ -366,6 +377,9 @@ export function apply(ctx, config = {}) {
       workerProvider: settings.workerProvider,
       workerModel: settings.workerModel,
       goal: readGoal(),
+      version: PKG_META.version || '',
+      author: PKG_META.author || '',
+      changelog: readChangelog(),
       root, generatedAt: new Date().toISOString(),
     };
   }
@@ -390,6 +404,46 @@ export function apply(ctx, config = {}) {
     modelsCache = { at: Date.now(), data };
     return data;
   }
+
+  // --- built-in cross-session messaging (lead <-> its workers), no third-party dsh-agent-message needed ---
+  const resumedHandles = new Map();
+  async function resolveAgent(sid) {
+    const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+    if (!agents) return { error: 'ctx.agents 不可用' };
+    let ag = null;
+    try { if (typeof agents.get === 'function') ag = agents.get(sid); } catch {}
+    if (ag) return { ag };
+    let rootCtx = ctx;
+    try { if (typeof ctx.get === 'function') { const rr = ctx.get('root'); if (rr) rootCtx = rr; } } catch {}
+    let rootAgents = agents;
+    try { if (rootCtx && typeof rootCtx.get === 'function') { const a2 = rootCtx.get('agents'); if (a2 && typeof a2.resume === 'function') rootAgents = a2; } } catch {}
+    if (rootAgents && typeof rootAgents.resume === 'function') {
+      try { const h = await rootAgents.resume({ resumeSessionId: sid }); resumedHandles.set(sid, h); ag = h; }
+      catch (e) { return { error: '会话不在内存里，resume 失败: ' + String(e?.message || e) }; }
+    }
+    return ag ? { ag } : { error: '会话 ' + sid + ' 不在内存里（可能被 reload dispose），且无法 resume' };
+  }
+  function agentTarget(ag) {
+    if (!ag) return null;
+    if (typeof ag.followup === 'function') return ag;
+    if (ag.agent && typeof ag.agent.followup === 'function') return ag.agent;
+    return null;
+  }
+  async function deliverToSession(sid, text) {
+    const r = await resolveAgent(sid);
+    if (r.error) return { ok: false, text: r.error };
+    const target = agentTarget(r.ag);
+    if (!target) return { ok: false, text: '目标会话没有 followup 接口（keys=' + Object.keys(r.ag || {}).join(',') + '）' };
+    target.followup({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() });
+    return { ok: true, text: '' };
+  }
+  function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }
+  function readAllTasks() {
+    const dir = path.join(root, 'tasks'); const out = [];
+    try { for (const f of fs.readdirSync(dir)) { if (!f.endsWith('.json')) continue; try { out.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))); } catch {} } } catch {}
+    return out;
+  }
+
   function readJsonBody(req, limit = 32768) {
     return new Promise((resolve, reject) => {
       let n = 0; const chunks = [];
@@ -408,7 +462,7 @@ export function apply(ctx, config = {}) {
   const defs = [
     {
       name: 'foreman_task_create',
-      description: '大肥鱼建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 可直接发给执行组的整张卡。建完用 send_agent_message 把文本发给 Qwen4 执行组；验收用 foreman_task_update(status=accepted/rejected, evidence=...)。',
+      description: '大肥鱼建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 整张卡（会自动带上自我迭代总目标）。建完用 foreman_spawn_worker 派给执行组（或内置的 foreman_send_message 发给已有会话）；验收用 foreman_task_update(status=accepted/rejected, evidence=...)。',
       parameters: { type: 'object', properties: {
         title: { type: 'string', description: '短标题' },
         goal: { type: 'string', description: '目标（做什么、为什么、边界；方法留给执行组）' },
@@ -431,7 +485,7 @@ export function apply(ctx, config = {}) {
           const goal = readGoal();
           saveTask(root, t, goal);
           const goalHint = goal.text ? '' : '\n\n提示：还没有设置「自我迭代总目标」，可在 设置 → 大肥鱼 · 自我迭代 里填写（或调 foreman_goal_set）。';
-          return { ok: true, text: '已建任务卡 ' + t.id + '（' + path.join(root, 'tasks', t.id + '.md') + '）\n\n' + renderCard(t, goal) + '\n\n→ 把以上整张卡通过 send_agent_message 发给执行组。' + goalHint };
+          return { ok: true, text: '已建任务卡 ' + t.id + '（' + path.join(root, 'tasks', t.id + '.md') + '）\n\n' + renderCard(t, goal) + '\n\n→ 用 foreman_spawn_worker 派给执行组，或用内置 foreman_send_message 发给已有执行会话。' + goalHint };
         } catch (e) { return { ok: false, text: 'foreman_task_create 失败: ' + String(e.message || e) }; }
       },
     },
@@ -575,7 +629,7 @@ export function apply(ctx, config = {}) {
           } catch (e) { attachErr = String(e.message || e); }
           spawned.set(sid, handle);
           const cardPath = path.join(root, 'tasks', t.id + '.md');
-          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字。如果你工具列表里有 send_agent_message，再调用 send_agent_message（to="' + leadId + '"、content="≤10 行摘要"）通知主控 ' + leadId + '；没有这个工具就**不要用别的工具乱发或再 spawn**，直接结束，主控会从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
+          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字（这会自动唤醒主控 ' + leadId + ' 来验收）。过程中如需给主脑发消息/汇报进度，用本插件内置工具 foreman_send_message（to="' + leadId + '"、content="≤10 行摘要"）；不要依赖外部插件，不要用别的工具乱发，也**不要再 spawn worker**。结束后由主控从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
           const text = '【大肥鱼任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t, readGoal()) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
@@ -685,6 +739,63 @@ export function apply(ctx, config = {}) {
       parameters: { type: 'object', properties: { days: { type: 'number', description: '回看天数（默认 7）' } }, additionalProperties: false },
       output: OUTPUT,
       async execute(args = {}) { try { const days = Math.max(1, Math.min(90, Number(args.days) || 7)); const c = costReport(cfg, days); const lu = scanLocalUsage(cfg, days, root); return { ok: c.ok, text: c.text + '\n\n' + lu.text }; } catch (e) { return { ok: false, text: 'foreman_cost 失败: ' + String(e.message || e) }; } },
+    },
+    {
+      name: 'foreman_list_peers',
+      description: '内置跨会话通信（无需另装 dsh-agent-message）：列出大肥鱼产线里的主脑与 worker 会话（任务卡 / 状态 / 主脑 session id / worker session id / 是否在线）。之后可用 foreman_send_message 在这些会话间发消息。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: OUTPUT,
+      async execute() {
+        try {
+          const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+          const alive = (sid) => { try { return !!(sid && agents && typeof agents.get === 'function' && agents.get(sid)); } catch { return false; } };
+          const tasks = readAllTasks().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+          const l = ['大肥鱼产线会话（主脑 ↔ worker）']; let n = 0;
+          for (const t of tasks.slice(0, 20)) {
+            const wid = sidOfTask(t); if (!wid && !t.leadSessionId) continue;
+            n++;
+            l.push('- ' + t.id + ' [' + t.status + '] ' + String(t.title || '').slice(0, 60));
+            l.push('    主脑: ' + (t.leadSessionId || '—') + (t.leadSessionId ? (alive(t.leadSessionId) ? ' (在线)' : ' (离线/未知)') : ''));
+            l.push('    worker: ' + (wid || '—') + (wid ? (alive(wid) ? ' (在线)' : ' (离线/未知)') : ''));
+          }
+          if (!n) l.push('（还没有带会话的任务记录）');
+          l.push('发消息：foreman_send_message(to="<完整 session id>", content="...")；只允许在自己的主脑 ↔ worker 之间发。');
+          return { ok: true, text: l.join('\n') };
+        } catch (e) { return { ok: false, text: 'foreman_list_peers 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_send_message',
+      description: '内置跨会话发消息（无需另装 dsh-agent-message）：给指定 session id 投递一条消息（followup 新 turn；目标不在内存时自动 resume 后投递）。安全范围：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。先可用 foreman_list_peers 查看可联系的会话。',
+      parameters: { type: 'object', properties: {
+        to: { type: 'string', description: '目标会话完整 session id（session-...）' },
+        content: { type: 'string', description: '消息正文（≤8000 字）' },
+      }, required: ['to', 'content'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          const to = String(args.to || '').trim();
+          const content = String(args.content || '').trim();
+          if (!callerId) return { ok: false, text: '无法识别调用者会话（exec.agent.id 缺失）' };
+          if (!/^session-[0-9a-z-]{8,}$/.test(to)) return { ok: false, text: 'to 必须是完整 session id（session-...）' };
+          if (to === callerId) return { ok: false, text: '不能发给自己' };
+          if (!content) return { ok: false, text: 'content 不能为空' };
+          if (content.length > 8000) return { ok: false, text: 'content 过长（≤8000 字）' };
+          const tasks = readAllTasks();
+          let role = '', prefix = '', cardId = '';
+          const myTask = tasks.find((t) => sidOfTask(t) === callerId && String(t.leadSessionId || '') === to);
+          if (myTask) { role = 'worker'; cardId = myTask.id; prefix = '【大肥鱼 worker 消息】来自 worker ' + callerId + '（任务卡 ' + myTask.id + '）\n'; }
+          if (!role) {
+            const targetTask = tasks.find((t) => sidOfTask(t) === to && String(t.leadSessionId || '') === callerId);
+            if (targetTask) { role = 'lead'; cardId = targetTask.id; prefix = '【大肥鱼主脑消息】来自主脑 ' + callerId + '（任务卡 ' + targetTask.id + '）\n'; }
+          }
+          if (!role) return { ok: false, text: '拒绝：只能在自己的主脑 ↔ worker 之间发消息（caller=' + callerId + ', to=' + to + '）。用 foreman_list_peers 查看可联系的会话。' };
+          const d = await deliverToSession(to, prefix + content);
+          if (!d.ok) return { ok: false, text: 'foreman_send_message 投递失败: ' + d.text };
+          return { ok: true, text: '已把消息投递给 ' + to + '（' + (role === 'worker' ? '主脑' : 'worker') + '，followup 新 turn；任务卡 ' + cardId + '）。' };
+        } catch (e) { return { ok: false, text: 'foreman_send_message 失败: ' + String(e.message || e) }; }
+      },
     },
     {
       name: 'foreman_goal_get',

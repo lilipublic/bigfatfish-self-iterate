@@ -1,0 +1,70 @@
+# 产品迭代列表 · Changelog
+
+**大肥鱼 · 自我迭代（BigFatFish Self-Iterate）**  
+制作者：[冥河老师145](https://space.bilibili.com/498677379)（B站，UID 498677379）
+
+> 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
+> 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
+
+## v0.7.0 · 2026-12-29 — 产品迭代列表 + B站署名 + 内置跨会话通信
+- 设置页新增「📜 产品迭代列表」：默认只显示最新 5 条，可展开查看完整名单（全部 17 个版本）
+- 制作者署名：B站「冥河老师145」（UID 498677379），写入 package.json / README / 设置页
+- 内置跨会话通信工具 `foreman_send_message`（主脑 ↔ worker，目标离线时自动 resume 后投递）与 `foreman_list_peers`；不装 `dsh-agent-message` 也能用
+- worker 的回报 / 沟通提示改用内置工具：`foreman_task_update(reported)` 自动唤醒主控 + `foreman_send_message` 补充消息；去掉对第三方 `send_agent_message` 的依赖
+
+## v0.6.0 · 2026-12-29（`ff72414`）— 自我迭代总目标 + 可自选执行模型
+- 🎯 自我迭代总目标：设置页填写目标正文 / 期限 / 达成标准，保存到 `goal.json`；自动注入每张任务卡、worker prompt、自动唤醒
+- 🧩 执行组模型下拉：列出 DSH 已配置 provider / model（千问 / DeepSeek 大肥鱼 / GPT 等），选中即保存；外部 API Key 在 DSH 模型设置配置，插件不保存密钥
+- 自动续写扩展到全部选定的 worker 模型（只对插件 worker 生效，主脑 / self 子代理不触发）
+- 新增工具 `foreman_goal_get` / `foreman_goal_set` / `foreman_worker_set` 与 HTTP `/bigfatfish/api/models`、`/api/goal`
+
+## v0.5.0 · 2026-12-29（`ad10298`）— 公开仓库 + 包名统一 BigFatFish
+- GitHub 仓库改名并公开：`lilipublic/bigfatfish-self-iterate`
+- npm 包名改为 `@lilipublic/bigfatfish-self-iterate`；目录 / 界面 / 文档统一「大肥鱼 · 自我迭代」
+- 新增 MIT License；本机路径配置移出 bundle patch（改由 profile patch 覆盖）
+
+## v0.4.0 · 2026-12-29（`012bd5f`）— 大肥鱼品牌 + 启用/停止 + 内建自动续写
+- 设置页一键停止 / 启用插件；停止后自动续写、自动唤醒、派活暂停，看板仍可查看
+- 内建千问 worker 自动续写（max-tokens ≤8 次）；停用独立的 `dsh-auto-continue` 插件
+- 品牌改为「大肥鱼 · 自我迭代」；设置页新增自动续写开关
+
+## v0.3.0 · 2026-12-29（`b0ddff1`）— 两种执行组模式 + 设置页看板
+- 新增 self 模式：主脑用当前会话同一个 provider / model 派生 fresh 子代理，无需本地千问
+- 设置页看板：模式卡片、任务统计、任务列表（5 秒自动刷新）
+- 新增 `foreman_mode` 工具与 `/foreman/api/state`、`/mode`、`/bigfatfish/api/*` 接口
+
+## v0.2.2 · 2026-12-29（`20e9687`）— foreman_stop_worker
+- 中止 runaway / 空转 worker 的当前 turn（`agent.cancel kind=user`），带归属校验
+
+## v0.2.1 · 2026-12-29（`8f0cb36`）— foreman_nudge_worker
+- 给已有 worker 补发消息（followup）：max-tokens 截断恢复 / 纠偏 / 提醒回报，带归属校验
+
+## v0.2.0 · 2026-12-28（`73ef478`）— 自动唤醒主控
+- `foreman_task_update` 把任务设为 reported / blocked 时，自动 `agent.followup(lead)` 叫主脑来验收
+
+## v0.1.8 · 2026-12-28（`19c7a2f`）— foreman_archive_worker
+- 归档用完的 worker 会话（从 DSH 会话列表隐藏，可 undo），不归档用户自己在用的会话
+
+## v0.1.7 · 2026-12-28（`abe8ff2`）— root agents 修复
+- 用 `rootCtx.get('agents')` 取 root 绑定的 agents 服务，避开 Cordis inject 守卫
+
+## v0.1.6 · 2026-12-28（`73c7d96`）— worker 归属 root
+- spawned worker 改用 root agents 创建（root-owned），避免归属插件 fiber
+
+## v0.1.5 · 2026-12-28（`1d6cf01`）— 防递归 spawn + 回传主路径
+- worker 不能再 spawn worker；dispatched 状态防重复派活；回传主路径改为 `foreman_task_update(reported)`
+
+## v0.1.4 · 2026-12-28（`31cc375`）— 工作区匹配修复
+- DSH 重启后 workspace 记录无 path 时，按 title / lead session 匹配工作区
+
+## v0.1.3 · 2026-12-28（`604cf92`）— 主控通知
+- spawn prompt 写入主控 session id 与回报要求；`meta.parentSession` 记录主控
+
+## v0.1.2 · 2026-12-28（`cace1ab`）— worker 挂到工作区列表
+- 新增 `foreman_spawn_worker` / `foreman_attach_workspace`，自动把 worker 挂进 DSH 工作区列表
+
+## v0.1.1 · 2026-12-28（`667fb87`）— 成本表增强
+- `foreman_cost` 增加本地 Qwen token 计量（session usage）与粗估节省金额
+
+## v0.1.0 · 2026-12-28（`6e994bc`）— 初始版本
+- 任务卡 + 验收门 + 成本表 + 本地 worker 编排

@@ -2,6 +2,8 @@
 
 [GitHub 仓库](https://github.com/lilipublic/bigfatfish-self-iterate) · [MIT License](LICENSE)
 
+制作者：[**冥河老师145**](https://space.bilibili.com/498677379)（B站 · UID 498677379）
+
 大肥鱼引擎的周边产品：面向 DeepSeek Harness (DSH) 的**自迭代编排插件**。主脑（云端大肥鱼 / 当前会话模型）负责建任务卡、派活、验收；执行组可以是本地千问（Qwen），也可以是同一个大肥鱼模型派生出的 fresh 子代理（自我迭代，无需本地千问）。
 
 ## 功能
@@ -26,8 +28,16 @@
 - **设置页界面**
   - DSH **设置 → 大肥鱼 · 自我迭代**。
   - 插件状态与启用/停止、自动续写开关、两张模式卡片、任务统计、任务看板（每 5 秒自动刷新）。
+- **📜 产品迭代列表（v0.7.0）**
+  - 设置页底部「产品迭代列表」：**默认只显示最新 5 条**；点「查看完整名单（17 条）」展开全部版本，再点收起。
+  - 每条包含版本号 / 日期 / 标题 / 迭代点 / commit；数据在 `changelog.json`（人读版 `CHANGELOG.md`）。每个新版本都会往这里追加。
+- **💬 内置跨会话通信（v0.7.0，无需第三方 `dsh-agent-message`）**
+  - `foreman_list_peers`：列出大肥鱼产线里的主脑与 worker 会话（完整 session id、在线状态）。
+  - `foreman_send_message`：主脑 ↔ 自己 worker 之间互发消息；走 DSH 原生 `followup`，目标不在内存时自动 `resume` 后投递；worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。
+  - worker 完成任务的回报主路径是 `foreman_task_update(status="reported", evidence=...)`，插件会自动唤醒主控来验收——不依赖外部消息插件；需要中途给主脑发一句话时用内置 `foreman_send_message`。
+  - 有 `dsh-agent-message` 的机器上两者可共存；没有也能完整跑通「派活 → 干活 → 回报 → 自动唤醒」。
 - **任务卡 + 验收门**
-  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_worker_set`、`foreman_mode`、`foreman_cost`。
+  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_worker_set`、`foreman_list_peers`、`foreman_send_message`、`foreman_mode`、`foreman_cost`。
   - `accepted` 必须带非空 `evidence`；`rejected` 必须带 `evidence` 或 `note`。
   - 工具名保留 `foreman_` 前缀属于兼容 API；产品名与包名是 BigFatFish Self-Iterate。
 - **成本表**：`foreman_cost` 汇总云端用量与本地千问 token，并粗估节省金额。
@@ -89,8 +99,10 @@
 - 自动续写只覆盖 `qwen` 模式（指定模型 worker）的插件 worker 会话的 `max-tokens` 结束；其他错误 / 中止、主脑会话、`self` 子代理不会自动续。
 - 总目标目前是「持久化 + 注入任务卡 / worker prompt / 自动唤醒」；建卡与验收仍由主脑 Agent 发起，插件不会自己凭空生成任务。外部 API 模型必须先由 DSH 配置好 provider / 密钥，插件只做选择与调度。
 - 本地千问 token 计量扫描 `~/.dsh/sessions` 的 assistant usage（含缓存读）；节省金额是粗估（不分输入/输出/缓存价差）。
-- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker。
+- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker；v0.7.0 产品迭代列表（最新 5 条 + 完整名单）、B站署名、内置跨会话通信。完整列表见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 
 [MIT](LICENSE) © 2026 lilipublic
+
+制作者：[冥河老师145](https://space.bilibili.com/498677379)（B站）
