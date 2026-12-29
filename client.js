@@ -1,6 +1,6 @@
 /* BigFatFish self-iterate client half — Settings → 大肥鱼 · 自我迭代 */
 window.__ModuleLoader__.load({
-  id: '@lilipublic/dsh-foreman',
+  id: '@lilipublic/bigfatfish-self-iterate',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section', id: 'foreman', order: 35, label: () => '包工头',
+          name: 'settings.section', id: 'foreman', order: 35, label: () => '大肥鱼 · 自我迭代',
         }, ForemanPanel));
       },
     };

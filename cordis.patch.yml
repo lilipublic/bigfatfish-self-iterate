@@ -1,7 +1,3 @@
 - insert:
     - id: foreman
-      name: '@lilipublic/dsh-foreman'
-      config:
-        root: 'D:/HarnessWork/foreman'
-        usageFile: 'C:/Users/huoys/.dsh/.dshw-usage.json'
-        timezone: 'Asia/Shanghai'
+      name: '@lilipublic/bigfatfish-self-iterate'

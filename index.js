@@ -1,4 +1,4 @@
-// dsh-foreman — 包工头插件（本地化 orchestrator–worker for DSH）
+// BigFatFish Self-Iterate（大肥鱼 · 自我迭代）— local orchestrator–worker plugin for DSH
 // 任务卡 + 验收门 + 成本表. Local-first; no network calls.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import zlib from 'node:zlib';
 
-export const name = 'dsh-foreman';
+export const name = 'bigfatfish-self-iterate';
 export const inject = ['tools'];
 
 const STATUSES = ['created', 'dispatched', 'reported', 'accepted', 'rejected', 'blocked'];
@@ -37,7 +37,7 @@ function newId() {
 
 function renderCard(t) {
   const l = [];
-  l.push('# 包工头任务卡 ' + t.id);
+  l.push('# 大肥鱼任务卡 ' + t.id);
   l.push('');
   l.push('标题：' + t.title);
   l.push('状态：' + t.status + '　执行组：' + (t.worker || '（未指定）') + '　创建：' + t.createdAt);
@@ -337,7 +337,7 @@ export function apply(ctx, config = {}) {
   const defs = [
     {
       name: 'foreman_task_create',
-      description: '包工头建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 可直接发给执行组的整张卡。建完用 send_agent_message 把文本发给 Qwen4 执行组；验收用 foreman_task_update(status=accepted/rejected, evidence=...)。',
+      description: '大肥鱼建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 可直接发给执行组的整张卡。建完用 send_agent_message 把文本发给 Qwen4 执行组；验收用 foreman_task_update(status=accepted/rejected, evidence=...)。',
       parameters: { type: 'object', properties: {
         title: { type: 'string', description: '短标题' },
         goal: { type: 'string', description: '目标（做什么、为什么、边界；方法留给执行组）' },
@@ -364,7 +364,7 @@ export function apply(ctx, config = {}) {
     },
     {
       name: 'foreman_task_list',
-      description: '列出包工头的任务卡（id / 状态 / 标题 / 更新时间），可按状态过滤。状态: created, dispatched, reported, accepted, rejected, blocked。',
+      description: '列出大肥鱼的任务卡（id / 状态 / 标题 / 更新时间），可按状态过滤。状态: created, dispatched, reported, accepted, rejected, blocked。',
       parameters: { type: 'object', properties: {
         status: { type: 'string', description: '只列这个状态；省略或 all = 全部' },
         limit: { type: 'number', description: '最多列几条（默认 20）' },
@@ -430,7 +430,7 @@ export function apply(ctx, config = {}) {
               const lead = ag && typeof ag.get === 'function' ? ag.get(t.leadSessionId) : undefined;
               if (lead && typeof lead.followup === 'function') {
                 const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
-                lead.followup({ role: 'user', content: [{ type: 'text', text: '【包工头自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' }], source: { kind: 'user' }, id: crypto.randomUUID() });
+                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' }], source: { kind: 'user' }, id: crypto.randomUUID() });
               }
             }
           } catch {}
@@ -499,7 +499,7 @@ export function apply(ctx, config = {}) {
           spawned.set(sid, handle);
           const cardPath = path.join(root, 'tasks', t.id + '.md');
           const replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字。如果你工具列表里有 send_agent_message，再调用 send_agent_message（to="' + leadId + '"、content="≤10 行摘要"）通知主控 ' + leadId + '；没有这个工具就**不要用别的工具乱发或再 spawn**，直接结束，主控会从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
-          const text = '【包工头任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
+          const text = '【大肥鱼任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
           t.status = 'dispatched'; t.worker = workerLabel; if (leadId) t.leadSessionId = leadId;
