@@ -7,6 +7,17 @@
   },
   "entries": [
     {
+      "version": "0.9.1",
+      "date": "2026-12-29",
+      "title": "修复 Windows 沙箱下隔离 worktree 的 worker cwd",
+      "items": [
+        "worker 会话 cwd 保持 D:\\HarnessWork，不再直接设为 worktree 路径：Windows 沙箱对工作目录做 workspace grant 时对 D:\\HarnessWork 下新建子目录报 Win32 5 访问拒绝，导致所有 pwsh 命令无法运行",
+        "worktree 仍作为独立 git worktree/branch 存在；提示/worker 卡改为要求用绝对路径（或 Set-Location / git -C）在 worktree 内改文件与 git commit",
+        "隔离/评审/合并门禁不变：reported 自动独立只读评审、accepted 要求 clean 且绑定 HEAD、自动 merge --no-ff 回 base",
+        "真实 git 集成测试复跑通过（cwd 保持 D:\\HarnessWork、worktree 路径改写、自动评审 clean、自动合并）"
+      ]
+    },
+    {
       "version": "0.9.0",
       "date": "2026-12-29",
       "title": "写入隔离（worktree/branch）+ 独立只读评审门禁 + 自动合并",

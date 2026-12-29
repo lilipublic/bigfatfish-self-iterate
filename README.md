@@ -27,7 +27,7 @@
   - **自动推进（代码级）**：任务卡 `accepted` 后自动把计划项标 `done`，并在 `autoAdvance=true` 时自动生成下一张 ready 任务卡（通知主脑去 spawn）；`rejected` 把项重置 `pending` 并清 taskId；`blocked` 把项标 `blocked`；全部 done 自动把 plan 标 `done`。
   - 设置页新增「🧭 自我迭代计划（任务拆分）」面板：进度条数字、enforce/autoAdvance、每项状态符号（✓ / ▶ / ⛔ / ○ ready）、依赖、绑定任务卡、note。
 - **🔒 写入隔离 + 独立只读评审 + 自动合并（v0.9.0，对标 Kimi Code Tower）**
-  - `foreman_plan_create` 新增 `repo` / `isolate` / `requiresReview`：`isolate=true` 时每个任务在 spawn 前自动从 base 分支创建独立 git branch + worktree（`<root>/worktrees/<taskId>`）；worker 的 `cwd` 就是该 worktree，卡片/提示里的仓库路径自动替换成 worktree 路径，并额外生成 `tasks/<id>.worker.md`。
+  - `foreman_plan_create` 新增 `repo` / `isolate` / `requiresReview`：`isolate=true` 时每个任务在 spawn 前自动从 base 分支创建独立 git branch + worktree（`<root>/worktrees/<taskId>`）；卡片/提示里的仓库路径自动替换成 worktree 路径，并额外生成 `tasks/<id>.worker.md`。**worker 会话 cwd 保持 `D:\HarnessWork`**（v0.9.1：Windows 沙箱对新建子目录做 workspace grant 会 Win32 5 拒绝，所以不让 cwd=worktree）；提示要求 worker 用绝对路径/`Set-Location`/`git -C <worktree>` 在 worktree 内改动并 commit。
   - worker 必须把改动 `git add && git commit` 到自己的任务分支；主控只评审/合并**已提交的 diff**。主仓工作区不干净或 detached HEAD 时拒绝创建 worktree。
   - **独立只读评审**：worker 调 `foreman_task_update(status="reported")` 时，插件自动读取该分支相对 base 的已提交 diff，调用评审模型（**全新独立上下文、没有任何工具、不能改文件**，默认用 spawn 时捕获的主脑模型）输出 `clean` / `issues` + findings，并绑定当前 HEAD commit。也可用 `foreman_task_review` 手动评审或指定 `provider/model`。
   - **评审门禁（代码级）**：`requiresReview` 任务 `accepted` 必须 `review.verdict="clean"` 且 `review.commit == 当前分支 HEAD`；worker 新 commit 后旧评审自动过期（重新 reported 会重评）；`issues` 不允许验收。

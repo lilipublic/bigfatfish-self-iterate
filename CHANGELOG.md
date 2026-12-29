@@ -6,6 +6,12 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.1 · 2026-12-29 — 修复 Windows 沙箱下隔离 worktree 的 worker cwd
+- worker 会话 cwd 保持 `D:\HarnessWork`，不再直接设为 worktree 路径：Windows 沙箱对工作目录做 workspace grant 时对 `D:\HarnessWork` 下新建子目录报 Win32 5 访问拒绝，导致所有 pwsh 命令无法运行
+- worktree 仍作为独立 git worktree/branch 存在；提示 / worker 卡改为要求用绝对路径（或 `Set-Location` / `git -C`）在 worktree 内改文件与 `git commit`
+- 隔离 / 评审 / 合并门禁不变：reported 自动独立只读评审、accepted 要求 clean 且绑定 HEAD、自动 `merge --no-ff` 回 base
+- 真实 git 集成测试复跑通过（cwd 保持 `D:\HarnessWork`、worktree 路径改写、自动评审 clean、自动合并）
+
 ## v0.9.0 · 2026-12-29 — 写入隔离（worktree/branch）+ 独立只读评审门禁 + 自动合并
 - 计划新增 `repo / isolate / requiresReview`：`isolate=true` 时每个任务从 base 分支创建独立 git branch + worktree（`<root>/worktrees/<taskId>`）；worker 的 cwd = worktree，提示/卡片里的仓库路径自动替换为 worktree 路径，并生成 `tasks/<id>.worker.md`
 - worker 完成前必须 `git add && git commit` 到任务分支；主控只评审/合并已提交的 diff

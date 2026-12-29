@@ -918,8 +918,7 @@ export function apply(ctx, config = {}) {
             const iso = setupIsolation(t);
             if (!iso.ok) return { ok: false, text: '拒绝：无法创建写入隔离 worktree — ' + iso.error };
             captureReviewer(t, exec);
-            workerCwd = t.isolation.worktreePath;
-            isoNote = ' 【写入隔离】你工作在独立 git worktree：' + t.isolation.worktreePath + '（分支 ' + t.isolation.branch + '，base ' + t.isolation.baseBranch + '@' + t.isolation.baseCommit.slice(0, 12) + '）。只改这个 worktree 里的文件；完成前必须 git add && git commit 到该分支（主控只评审/合并已提交的 diff）。';
+            isoNote = ' 【写入隔离】你的会话 cwd 仍是 D:\\HarnessWork（不要改主仓）。所有文件改动必须在独立 git worktree：' + t.isolation.worktreePath + '（分支 ' + t.isolation.branch + '，base ' + t.isolation.baseBranch + '@' + t.isolation.baseCommit.slice(0, 12) + '）里用绝对路径完成；在 pwsh 里先 Set-Location 到该 worktree，或用 git -C <worktree> 执行 git。完成前必须在该 worktree git add && git commit 到该分支（主控只评审/合并已提交的 diff）。若 git 未配置身份，用 git -c user.name=dsh-helper-2060 -c user.email=2060@lan.local commit -m "..."（或先 git config）。';
           }
           const opts = { sessionId: sid, meta: { cwd: workerCwd, agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
