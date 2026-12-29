@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "BigFatFish · Self-Iterate",
-    "description": "BigFatFish auto-optimization plugin: set a self-iteration goal and decompose it into a dependency-aware task plan DAG (enforce hard gates, auto-advance on accepted tasks, plan board); pick any worker model configured in DSH (Qwen / GPT / DeepSeek etc.) or use same-model subagents; one-click enable/stop; worker auto-continue on output token limit (up to 8 times); task board and mode switch.",
+    "description": "BigFatFish auto-optimization plugin: set a self-iteration goal and decompose it into a dependency-aware task plan DAG; per-task write isolation (own git worktree/branch), independent read-only review gate + auto-merge to base, enforce hard gates and auto-advance on accepted tasks; pick any worker model configured in DSH (Qwen / GPT / DeepSeek etc.) or use same-model subagents; one-click enable/stop; worker auto-continue on output token limit (up to 8 times); task/plan boards.",
     "detail": "docs/DETAIL.md"
   }
 }

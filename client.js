@@ -223,7 +223,7 @@ window.__ModuleLoader__.load({
               : h('span', { style: ui.muted }, '尚未创建')
           ),
           plan
-            ? h('div', { style: { ...ui.muted, marginBottom: 8 } }, '计划 ' + plan.id + (plan.title ? ' · ' + plan.title : '') + ' · enforce：spawn 只允许关联 ready 计划项；autoAdvance：accept 后自动完成当前项并生成下一张任务卡。')
+            ? h('div', { style: { ...ui.muted, marginBottom: 8 } }, '计划 ' + plan.id + (plan.title ? ' · ' + plan.title : '') + ' · enforce：spawn 只允许关联 ready 计划项；autoAdvance：accept 后自动完成当前项并生成下一张任务卡。' + (plan.isolate ? ' · 写入隔离：每任务独立 git worktree/branch' : '') + (plan.requiresReview ? ' · 独立只读评审门禁 + 合并回 base' : ''))
             : h('div', { style: ui.muted }, '主脑还没有把总目标拆成计划。用 foreman_plan_create 建任务拆分 DAG（依赖 / 验收 / 自动推进）。'),
           planItems.length ? h('div', null, planItems.map((it) => h('div', { key: it.id, style: { padding: '6px 0', borderBottom: '1px solid var(--dsw-alias-border, rgba(128,128,128,.14))' } },
               h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
@@ -279,6 +279,8 @@ window.__ModuleLoader__.load({
               ),
               h('div', { style: { ...ui.small, marginTop: 3 } },
                 'worker: ' + (t.worker || '—') + ' · 更新 ' + fmtTime(t.updatedAt) + (t.reportExists ? ' · 有回报文件' : '')
+                + (t.isolation ? (' · 隔离分支 ' + t.isolation.branch + (t.isolation.mergedAt ? '（已合并）' : '')) : '')
+                + (t.review ? (' · 评审 ' + t.review.verdict + (t.review.findings ? ('（' + t.review.findings + ' findings）') : '')) : '')
               ),
               (t.evidence || t.note) ? h('div', { style: ui.evidence }, t.evidence || t.note) : null
             )),

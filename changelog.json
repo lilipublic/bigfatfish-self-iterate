@@ -7,6 +7,20 @@
   },
   "entries": [
     {
+      "version": "0.9.0",
+      "date": "2026-12-29",
+      "title": "写入隔离（worktree/branch）+ 独立只读评审门禁 + 自动合并",
+      "items": [
+        "计划新增 repo / isolate / requiresReview：isolate=true 时每个任务从 base 分支创建独立 git branch + worktree（<root>/worktrees/<taskId>）；worker 的 cwd = worktree，提示/卡片里的仓库路径自动替换为 worktree 路径，并生成 tasks/<id>.worker.md",
+        "worker 完成前必须 git add && git commit 到任务分支；主控只评审/合并已提交的 diff",
+        "独立只读评审：worker reported 时自动调用评审模型（全新独立上下文、无任何工具、不能改文件）审 diff；也可用 foreman_task_review 手动触发或指定 provider/model；verdict clean/issues 绑定当前 HEAD commit 并保存 findings",
+        "验收门升级：requiresReview 任务 accepted 必须 review.verdict=clean 且 review.commit==当前分支 HEAD；worker 新 commit 后旧评审自动过期；issues 不允许 accepted",
+        "合并门：accepted（autoMerge）时自动 git merge --no-ff 回 base 分支；要求主仓在 base 分支且工作区干净；冲突会 abort 并拒绝验收；merge commit 记入 isolation.mergeCommit",
+        "worker 不能调用 foreman_task_review；spawn 时捕获主脑模型作为默认评审模型；计划面板/任务列表显示隔离分支、合并状态与评审 verdict/findings",
+        "真实临时 git 仓库隔离测试 31 项全过（worktree 创建/路径改写/自动评审/issues 阻断/过期评审重评/自动合并/自动推进）"
+      ]
+    },
+    {
       "version": "0.8.0",
       "date": "2026-12-29",
       "title": "自我迭代 2.0：结构化任务拆分 DAG + 硬门禁 + 自动推进",

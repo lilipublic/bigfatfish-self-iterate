@@ -16,6 +16,7 @@
 - **foreman_plan_get** — 查看计划进度 done/total、各任务项状态/依赖/绑定任务卡/ready/evidence/note/下一可执行项。
 - **foreman_plan_next** — 为第一个 ready 项生成任务卡并绑定（in_progress）；已有进行中/待派发计划任务卡则返回它，不重复建卡。worker 不能调用。
 - **foreman_plan_update** — 主脑手动修正计划项：status（pending/in_progress/blocked/done；done 需 evidence；pending 清 taskId）、note、evidence、title。worker 不能调用。
+- **foreman_task_review** — 主脑对一个带写入隔离（isolate worktree/branch）的任务做独立只读评审：插件读取该任务分支相对 base 的已提交 diff，调用评审模型（全新独立上下文、无任何工具、不能改文件，默认用 spawn 时捕获的主脑模型；可用 provider/model 覆盖）输出 verdict `clean|issues` + findings，并绑定当前 HEAD commit。worker 不能调用。
 - **foreman_worker_set** — 列出或选择执行组模型：传 provider + model（必须是 DSH 已注册的模型）写入 settings.json 的 workerProvider/workerModel 并切到 qwen 模式；list=true 只列可用模型。外部 API Key 由 DSH 的模型配置负责，本插件不保存密钥。
 - **foreman_list_peers** — 内置跨会话通信：列出产线任务里的主脑 / worker session id 与在线状态（最近 20 条）。
 - **foreman_send_message** — 内置跨会话通信：`to` + `content`，给主脑或 worker 投递一条 followup 消息（离线自动 resume）。权限：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。无需第三方 `dsh-agent-message`。
@@ -30,6 +31,7 @@
 - 顶部：插件运行状态、**停止插件 / 启用插件**、**自动续写 开/关**、刷新。
 - **🎯 自我迭代总目标**卡片：目标正文 textarea + 期限 + 达成标准；保存 / 清空。
 - **🧭 自我迭代计划（任务拆分）**面板（v0.8.0）：显示 plan id/title、进度 done/total、enforce/autoAdvance、每个任务项（状态符号 ✓/▶/⛔/○ ready、标题、绑定的任务卡 taskId、dependsOn、note）；尚未创建时提示用 foreman_plan_create 建任务拆分 DAG。数据由 `/bigfatfish/api/state` 的 `plan` 字段提供。
+- **写入隔离 / 评审 / 合并（v0.9.0，对标 Kimi Code Tower）**：plan_create 支持 `repo/isolate/requiresReview`；isolate=true 时每个任务 spawn 前创建独立 git branch `foreman/<taskId>` + worktree `<root>/worktrees/<taskId>`，worker cwd=worktree，提示/卡片里的 repo 路径自动替换，并写 `tasks/<id>.worker.md`；worker 必须 git commit 才能被评审。worker reported 时自动调用独立只读评审（无工具、独立上下文，只看任务卡+git diff≤120KB），也可手动 foreman_task_review。accepted 门禁：requiresReview 任务必须 review.verdict=clean 且 review.commit==当前 HEAD；新 commit 会使旧评审过期；issues 不允许 accepted。accepted 且 autoMerge 时自动 `git merge --no-ff` 回 base 分支（要求主仓在 base 且干净；冲突 abort 并拒绝验收）；merge commit 记入 `isolation.mergeCommit`。计划面板/任务列表显示隔离分支、合并状态、评审 verdict/findings。
 - **🧩 执行组模型（worker）**下拉：列出 DSH 所有已注册 provider / model（`ctx.get('llm').listProviders()` / `listModels()`），选择即保存并切到 qwen 模式；可刷新模型列表。外部 API Key / Base URL 在 DSH 自己的模型 / 供应商设置里配置，插件不保存密钥。
 - 两张模式卡片：主脑 → 指定模型执行组；主脑 → 自我迭代（同模型子代理）。点击切换并持久化。
 - 任务统计 + 任务看板（状态、标题、id、worker、更新时间、回报文件提示、验收 evidence/note 摘要），5 秒自动刷新。
@@ -59,6 +61,7 @@
 - worker 活跃时重载/重装本插件可能中止运行中的 worker 会话；请等其结束或回报后再操作。
 - 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（均价，不分输入/输出/缓存价差）。
 - 总目标只负责「定下来 + 注入 + 提醒」；自动推进由 v0.8.0 的 plan.json 任务拆分 DAG 驱动：accepted 自动标 done 并生成下一张 ready 卡；rejected 重置、blocked 标记、全部 done 自动完成计划。计划内容与验收 evidence 仍由主脑给出，插件执行结构门禁与状态机（不是无中生有地自己决定目标/验收）。worker 不能建卡/拆计划/验收/退回；只有主脑能 accepted/rejected；默认同一时间只允许一个活跃 worker（config.singleWorker，force 可并行）。
+- **worktree 只隔离写入，不是安全沙箱**（Kimi Code 文档同款边界）：worker 仍能读仓库/其他可读文件并以你的权限运行工具；评审模型只拿任务卡 + git diff（>120KB 截断），不读整个仓库；自动合并只检查主仓在 base 分支且工作区干净，不自动 rebase；失败会 merge --abort 并拒绝验收。任务分支与 worktree 默认保留，需手动 `git worktree remove` / `git branch -D` 清理。
 - 外部 API 模型必须先由 DSH 配置 provider / API Key；模型目录枚举失败的 provider 会在下拉旁提示，且不能用它当 worker。
 - 内置跨会话通信只覆盖「大肥鱼产线的主脑 ↔ 其 worker」；不是 `dsh-agent-message` 的全功能替代（不含任意会话发现、steer/inject、投递回执、原生消息卡片）；需要这些时仍可另装 `dsh-agent-message`，两者可共存。
 

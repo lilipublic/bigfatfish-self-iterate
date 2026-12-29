@@ -26,6 +26,13 @@
   - **硬门禁是代码级的，不靠提示词**：计划 `enforce=true` 时 `foreman_spawn_worker` 会拒绝任何未关联本计划 ready 项（或依赖未完成 / blocked / 已绑定别的卡）的任务卡；worker 不能建任务卡、不能建/改/推进计划、不能验收或退回；只有主脑能 `accepted/rejected`；同一时间默认只允许一个活跃 worker（`config.singleWorker`，`force` 可并行）。
   - **自动推进（代码级）**：任务卡 `accepted` 后自动把计划项标 `done`，并在 `autoAdvance=true` 时自动生成下一张 ready 任务卡（通知主脑去 spawn）；`rejected` 把项重置 `pending` 并清 taskId；`blocked` 把项标 `blocked`；全部 done 自动把 plan 标 `done`。
   - 设置页新增「🧭 自我迭代计划（任务拆分）」面板：进度条数字、enforce/autoAdvance、每项状态符号（✓ / ▶ / ⛔ / ○ ready）、依赖、绑定任务卡、note。
+- **🔒 写入隔离 + 独立只读评审 + 自动合并（v0.9.0，对标 Kimi Code Tower）**
+  - `foreman_plan_create` 新增 `repo` / `isolate` / `requiresReview`：`isolate=true` 时每个任务在 spawn 前自动从 base 分支创建独立 git branch + worktree（`<root>/worktrees/<taskId>`）；worker 的 `cwd` 就是该 worktree，卡片/提示里的仓库路径自动替换成 worktree 路径，并额外生成 `tasks/<id>.worker.md`。
+  - worker 必须把改动 `git add && git commit` 到自己的任务分支；主控只评审/合并**已提交的 diff**。主仓工作区不干净或 detached HEAD 时拒绝创建 worktree。
+  - **独立只读评审**：worker 调 `foreman_task_update(status="reported")` 时，插件自动读取该分支相对 base 的已提交 diff，调用评审模型（**全新独立上下文、没有任何工具、不能改文件**，默认用 spawn 时捕获的主脑模型）输出 `clean` / `issues` + findings，并绑定当前 HEAD commit。也可用 `foreman_task_review` 手动评审或指定 `provider/model`。
+  - **评审门禁（代码级）**：`requiresReview` 任务 `accepted` 必须 `review.verdict="clean"` 且 `review.commit == 当前分支 HEAD`；worker 新 commit 后旧评审自动过期（重新 reported 会重评）；`issues` 不允许验收。
+  - **合并门禁（代码级）**：`accepted` 且 `autoMerge` 时自动 `git merge --no-ff` 回 base 分支；要求主仓在 base 分支且工作区干净；冲突会 `merge --abort` 并返回失败（任务状态不变/不验收）；merge commit 记入 `isolation.mergeCommit`。
+  - worker 不能调用 `foreman_task_review`；计划面板/任务列表显示隔离分支、是否已合并、评审 verdict/findings 数。
 - **启用 / 停止插件**
   - 设置页一键「停止插件 / 启用插件」，写入 `<root>/settings.json` 的 `enabled`。
   - 停止后：自动续写停止、`reported` / `blocked` 自动唤醒停止、`foreman_spawn_worker` 拒绝派活；任务看板仍可查看，可随时重新启用。
@@ -37,7 +44,7 @@
   - DSH **设置 → 大肥鱼 · 自我迭代**。
   - 插件状态与启用/停止、自动续写开关、两张模式卡片、任务统计、任务看板（每 5 秒自动刷新）。
 - **📜 产品迭代列表（v0.7.0）**
-  - 设置页底部「产品迭代列表」：**默认只显示最新 5 条**；点「查看完整名单（18 条）」展开全部版本，再点收起。
+  - 设置页底部「产品迭代列表」：**默认只显示最新 5 条**；点「查看完整名单（19 条）」展开全部版本，再点收起。
   - 每条包含版本号 / 日期 / 标题 / 迭代点 / commit；数据在 `changelog.json`（人读版 `CHANGELOG.md`）。每个新版本都会往这里追加。
 - **💬 内置跨会话通信（v0.7.0，无需第三方 `dsh-agent-message`）**
   - `foreman_list_peers`：列出大肥鱼产线里的主脑与 worker 会话（完整 session id、在线状态）。
@@ -45,7 +52,7 @@
   - worker 完成任务的回报主路径是 `foreman_task_update(status="reported", evidence=...)`，插件会自动唤醒主控来验收——不依赖外部消息插件；需要中途给主脑发一句话时用内置 `foreman_send_message`。
   - 有 `dsh-agent-message` 的机器上两者可共存；没有也能完整跑通「派活 → 干活 → 回报 → 自动唤醒」。
 - **任务卡 + 验收门**
-  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_plan_create`、`foreman_plan_get`、`foreman_plan_next`、`foreman_plan_update`、`foreman_worker_set`、`foreman_list_peers`、`foreman_send_message`、`foreman_mode`、`foreman_cost`。
+  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_task_review`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_plan_create`、`foreman_plan_get`、`foreman_plan_next`、`foreman_plan_update`、`foreman_worker_set`、`foreman_list_peers`、`foreman_send_message`、`foreman_mode`、`foreman_cost`。
   - `accepted` 必须带非空 `evidence`；`rejected` 必须带 `evidence` 或 `note`。
   - 工具名保留 `foreman_` 前缀属于兼容 API；产品名与包名是 BigFatFish Self-Iterate。
 - **成本表**：`foreman_cost` 汇总云端用量与本地千问 token，并粗估节省金额。
@@ -106,8 +113,9 @@
 - 「一任务一卡、只把卡发给执行组」的上下文隔离是流程约定，不是硬隔离。
 - 自动续写只覆盖 `qwen` 模式（指定模型 worker）的插件 worker 会话的 `max-tokens` 结束；其他错误 / 中止、主脑会话、`self` 子代理不会自动续。
 - 总目标本身负责「持久化 + 注入 + 提醒」；真正的自动推进由 v0.8.0 的结构化计划驱动（`foreman_plan_create` → `foreman_plan_next` → 任务 accepted 自动生成下一项）。第一版计划仍由主脑拆分，插件不会凭空决定目标内容或验收标准；验收判断仍需主脑给出 evidence（插件只做结构门禁与状态机）。外部 API 模型必须先由 DSH 配置 provider / 密钥，插件只做选择与调度。
+- **worktree 只隔离写入，不是安全沙箱**：worker 仍能读仓库/其他可读文件、并以你的权限运行工具；mission 范围/评审/合并检查是流程与代码门禁，不是 OS 级沙箱。评审模型只拿任务卡 + git diff（超过 120KB 截断），不读整个仓库；它没有工具，只输出 JSON 评审。自动合并只检查主仓位于 base 分支且工作区干净，不自动 rebase；有冲突会中止。任务分支与 worktree（`<root>/worktrees/<taskId>`）默认保留，需要你自己用 `git worktree remove` / `git branch -D` 清理。
 - 本地千问 token 计量扫描 `~/.dsh/sessions` 的 assistant usage（含缓存读）；节省金额是粗估（不分输入/输出/缓存价差）。
-- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker；v0.7.0 产品迭代列表（最新 5 条 + 完整名单）、B站署名、内置跨会话通信；v0.8.0 自我迭代计划：结构化任务拆分 DAG / 硬门禁 / 自动推进 + 计划看板。完整列表见 [CHANGELOG.md](CHANGELOG.md)。
+- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker；v0.7.0 产品迭代列表（最新 5 条 + 完整名单）、B站署名、内置跨会话通信；v0.8.0 自我迭代计划：结构化任务拆分 DAG / 硬门禁 / 自动推进 + 计划看板；v0.9.0 写入隔离（git worktree/branch）+ 独立只读评审门禁 + 自动合并。完整列表见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 

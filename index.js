@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 export const name = 'bigfatfish-self-iterate';
 export const inject = ['tools'];
@@ -18,6 +19,23 @@ function readChangelog() {
     const j = JSON.parse(fs.readFileSync(path.join(HERE, 'changelog.json'), 'utf8'));
     return Array.isArray(j) ? j : (Array.isArray(j.entries) ? j.entries : []);
   } catch { return []; }
+}
+
+// --- git helpers for per-task write isolation (worktree/branch) + independent review/merge gates ---
+function gitRun(cwd, args, timeout = 60000) {
+  try {
+    const r = spawnSync('git', ['-C', String(cwd), ...args], { encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
+    return { ok: r.status === 0, status: r.status, stdout: String(r.stdout || ''), stderr: String(r.stderr || ''), error: r.error ? String(r.error.message || r.error) : '' };
+  } catch (e) { return { ok: false, status: -1, stdout: '', stderr: '', error: String(e?.message || e) }; }
+}
+function gitHead(cwd, ref = 'HEAD') { const r = gitRun(cwd, ['rev-parse', '--verify', ref]); return r.ok ? r.stdout.trim() : ''; }
+function gitBranch(cwd) { const r = gitRun(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']); return r.ok ? r.stdout.trim() : ''; }
+function gitClean(cwd) { const r = gitRun(cwd, ['status', '--porcelain']); return r.ok && !r.stdout.trim(); }
+function rewriteRepoPaths(text, repo, wt) {
+  let out = String(text || '');
+  const variants = new Set([repo, repo.replace(/\\/g, '/'), repo.replace(/\//g, '\\')]);
+  for (const v of variants) { if (v) out = out.split(v).join(wt); }
+  return out;
 }
 
 const STATUSES = ['created', 'dispatched', 'reported', 'accepted', 'rejected', 'blocked'];
@@ -304,6 +322,7 @@ export function apply(ctx, config = {}) {
     return {
       id: plan.id, title: plan.title || '', goal: plan.goal || '', status: plan.status || 'active',
       enforce: plan.enforce !== false, autoAdvance: plan.autoAdvance !== false,
+      repo: plan.repo || '', isolate: !!plan.isolate, requiresReview: !!plan.requiresReview,
       progress: planProgress(plan),
       items: plan.items.map((it) => ({
         id: it.id, title: it.title || '', description: it.description || '', accept: it.accept || [], budget: it.budget || '',
@@ -337,6 +356,7 @@ export function apply(ctx, config = {}) {
       inputs: toArr(item.inputs), deliverables: toArr(item.deliverables), accept: toArr(item.accept),
       budget: String(item.budget || ''), stop: toArr(item.stop), worker: 'Worker（计划项 ' + item.id + '）',
       status: 'created', createdAt: now, updatedAt: now, evidence: '', note: '', planId: plan.id, planItemId: item.id,
+      repo: plan.repo || '', isolate: !!plan.isolate, requiresReview: !!plan.requiresReview, autoMerge: !!plan.autoMerge,
       history: [{ at: now, status: 'created', note: 'from plan ' + plan.id + ' item ' + item.id }],
     };
     saveTask(root, t, readGoal());
@@ -474,6 +494,8 @@ export function apply(ctx, config = {}) {
             evidence: String(t.evidence || '').slice(0, 500),
             note: String(t.note || '').slice(0, 300),
             reportExists: fs.existsSync(path.join(root, 'tasks', String(t.id) + '.report.md')),
+            review: t.review ? { verdict: t.review.verdict, summary: String(t.review.summary || '').slice(0, 200), commit: t.review.commit || '', provider: t.review.provider || '', model: t.review.model || '', findings: Array.isArray(t.review.findings) ? t.review.findings.length : 0 } : null,
+            isolation: t.isolation ? { branch: t.isolation.branch || '', baseBranch: t.isolation.baseBranch || '', worktreePath: t.isolation.worktreePath || '', mergedAt: t.isolation.mergedAt || '' } : null,
             historyTail: Array.isArray(t.history) ? t.history.slice(-3) : [],
           });
         } catch {}
@@ -563,6 +585,89 @@ export function apply(ctx, config = {}) {
     return out;
   }
 
+  // --- per-task write isolation (git branch + worktree) and independent read-only review ---
+  function setupIsolation(t) {
+    let repo = String(t.repo || '').trim();
+    if (!repo) return { error: 'isolate 需要 task.repo' };
+    if (!fs.existsSync(repo)) return { error: 'repo 不存在: ' + repo };
+    const top = gitRun(repo, ['rev-parse', '--show-toplevel']);
+    if (!top.ok) return { error: '不是 git 仓库: ' + repo + ' — ' + (top.stderr || top.error).slice(0, 200) };
+    repo = top.stdout.trim();
+    if (!gitClean(repo)) return { error: '主仓工作区不干净，不能创建隔离 worktree；请先提交或清理: ' + repo };
+    const baseBranch = gitBranch(repo);
+    if (!baseBranch || baseBranch === 'HEAD') return { error: '主仓处于 detached HEAD，请先切到 base 分支' };
+    const baseCommit = gitHead(repo);
+    if (!baseCommit) return { error: '无法读取 base HEAD（仓库可能还没有 commit）' };
+    const branch = 'foreman/' + t.id;
+    const wt = path.join(root, 'worktrees', t.id);
+    if (fs.existsSync(wt)) return { error: 'worktree 目录已存在: ' + wt };
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    const r = gitRun(repo, ['worktree', 'add', '-b', branch, wt, baseCommit], 120000);
+    if (!r.ok) return { error: 'git worktree add 失败: ' + (r.stderr || r.error || r.stdout).slice(0, 400) };
+    t.isolation = { repo, baseBranch, baseCommit, branch, worktreePath: wt, createdAt: new Date().toISOString() };
+    return { ok: true, isolation: t.isolation };
+  }
+  function captureReviewer(t, exec) {
+    if (t.reviewer && t.reviewer.provider && t.reviewer.model) return;
+    let sel = null;
+    try { sel = exec && exec.agent && exec.agent.model && typeof exec.agent.model.current === 'function' ? exec.agent.model.current() : null; } catch {}
+    if (!sel) { try { const adm = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined; sel = adm && typeof adm.currentSelection === 'function' ? adm.currentSelection() : null; } catch {} }
+    if (sel && sel.provider && sel.model) t.reviewer = { provider: sel.provider, model: sel.model, ...(sel.reasoningEffort ? { reasoningEffort: sel.reasoningEffort } : {}) };
+    else { const s = readSettings(); t.reviewer = { provider: s.workerProvider, model: s.workerModel }; }
+  }
+  function selectReviewerModel(t, args, exec) {
+    if (args && args.provider && args.model) return { provider: String(args.provider), model: String(args.model) };
+    if (t.reviewer && t.reviewer.provider && t.reviewer.model) return t.reviewer;
+    captureReviewer(t, exec); return t.reviewer;
+  }
+  async function runReview(t, opts = {}) {
+    if (!t.isolation || !t.isolation.repo || !t.isolation.branch) return { ok: false, text: '该任务没有写入隔离 worktree（不是 isolate 任务），无法做 diff 评审。' };
+    const iso = t.isolation; const repo = iso.repo; const base = iso.baseCommit;
+    const head = gitHead(repo, iso.branch);
+    if (!head) return { ok: false, text: '无法读取分支 HEAD: ' + iso.branch };
+    if (head === base) return { ok: false, text: '分支 ' + iso.branch + ' 还没有已提交改动（HEAD=base ' + base.slice(0, 12) + '）；请 worker 先 git commit。' };
+    const st = gitRun(repo, ['diff', '--stat', base, head]);
+    const df = gitRun(repo, ['diff', '--no-color', '-U3', base, head], 60000);
+    if (!df.ok) return { ok: false, text: 'git diff 失败: ' + (df.stderr || df.error).slice(0, 400) };
+    const fullDiff = df.stdout || '';
+    const MAX = 120000; const truncated = fullDiff.length > MAX; const diff = truncated ? fullDiff.slice(0, MAX) : fullDiff;
+    const goal = readGoal();
+    const taskCtx = '任务卡 ' + t.id + '\n标题: ' + t.title + '\n目标: ' + t.goal + '\n验收线: ' + (t.accept || []).map((x, i) => (i + 1) + ') ' + x).join('; ') + '\n交付物: ' + (t.deliverables || []).join('; ') + '\n自我迭代总目标: ' + (goal.text || '') + '\n分支: ' + iso.branch + ' base: ' + base + ' head: ' + head + '\n';
+    const prompt = '你是独立只读代码评审员（reviewer）。你没有任何文件写入或执行工具，不能修改仓库，只依据下面的任务卡/验收线与 git diff 做评审。\n\n' + taskCtx + '\n=== git diff --stat ===\n' + (st.ok ? st.stdout.trim() : '') + '\n\n=== git diff' + (truncated ? '（超过 120KB，仅前 120KB）' : '') + ' ===\n' + diff + '\n\n只输出严格 JSON（不要 markdown 代码块）：{"verdict":"clean"|"issues","summary":"...","findings":[{"severity":"high|medium|low","file":"...","line":0,"issue":"..."}]}。发现明确 bug、缺交付、违反验收线、风险或作弊时 verdict 必须是 "issues"；只有未发现阻塞问题时才可 "clean"。';
+    const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined;
+    if (!llm || typeof llm.stream !== 'function') return { ok: false, text: 'ctx.llm.stream 不可用，无法调用评审模型' };
+    const sel = selectReviewerModel(t, opts, opts.exec);
+    if (!sel || !sel.provider || !sel.model) return { ok: false, text: '无法确定评审模型（provider/model）' };
+    const sys = '你是独立只读代码评审员（reviewer），没有文件写入能力。只依据任务卡/验收线和 git diff 评审。必须输出严格 JSON：{"verdict":"clean"|"issues","summary":"...","findings":[{"severity":"high|medium|low","file":"...","line":0,"issue":"..."}]}。发现明确 bug、缺交付、违反验收线、明显风险或作弊时 verdict 必须是 "issues"；只有未发现阻塞问题时才可 "clean"。不要输出 JSON 之外的内容。';
+    let raw = ''; let finishKind = '';
+    try {
+      const options = { provider: sel.provider, model: sel.model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 4096 };
+      if (sel.reasoningEffort) options.reasoningEffort = sel.reasoningEffort;
+      const stream = llm.stream(options);
+      for await (const ch of stream) {
+        if (!ch) continue;
+        if (ch.type === 'text-delta') raw += String(ch.text || '');
+        else if (ch.type === 'finish') {
+          finishKind = ch.reason && ch.reason.kind ? ch.reason.kind : '';
+          if (finishKind === 'error') throw new Error('llm finish error: ' + JSON.stringify(ch.reason.failure || {}).slice(0, 300));
+          if (finishKind === 'aborted') throw new Error('llm aborted');
+        }
+      }
+    } catch (e) { return { ok: false, text: '评审模型调用失败（' + sel.provider + '/' + sel.model + '）: ' + String(e.message || e).slice(0, 400) }; }
+    const body = raw.trim(); const m = body.match(/\{[\s\S]*\}/); let j = null;
+    if (m) { try { j = JSON.parse(m[0]); } catch {} }
+    if (!j || !j.verdict) {
+      t.review = { verdict: 'error', commit: head, reviewedAt: new Date().toISOString(), provider: sel.provider, model: sel.model, summary: 'reviewer output not parseable as JSON', raw: raw.slice(0, 2000) };
+      try { saveTask(root, t, readGoal()); } catch {}
+      return { ok: false, text: '评审输出无法解析为 JSON（provider ' + sel.provider + '/' + sel.model + '）。raw: ' + body.slice(0, 300) };
+    }
+    const verdict = j.verdict === 'clean' ? 'clean' : 'issues';
+    t.review = { verdict, commit: head, base, provider: sel.provider, model: sel.model, summary: String(j.summary || '').slice(0, 1000), findings: Array.isArray(j.findings) ? j.findings.slice(0, 20) : [], reviewedAt: new Date().toISOString(), diffBytes: fullDiff.length, truncated };
+    t.headCommit = head;
+    saveTask(root, t, readGoal());
+    return { ok: true, verdict, review: t.review, head };
+  }
+
   function readJsonBody(req, limit = 32768) {
     return new Promise((resolve, reject) => {
       let n = 0; const chunks = [];
@@ -617,6 +722,7 @@ export function apply(ctx, config = {}) {
             const un = (pitem.dependsOn || []).filter((d) => planItemStatus(plan, d) !== 'done');
             if (un.length) return { ok: false, text: '拒绝：计划项 ' + pitem.id + ' 的前置依赖未完成: ' + un.join(', ') };
             t.planId = plan.id; t.planItemId = pitem.id;
+            t.repo = plan.repo || ''; t.isolate = !!plan.isolate; t.requiresReview = !!plan.requiresReview; t.autoMerge = !!plan.autoMerge;
           }
           const goal = readGoal();
           saveTask(root, t, goal);
@@ -688,6 +794,27 @@ export function apply(ctx, config = {}) {
           }
           if (args.status === 'dispatched' && spawned.has(callerId)) return { ok: false, text: '拒绝：worker 不能把任务状态改为 dispatched。' };
           const prevStatus = t.status;
+          if (args.status === 'accepted') {
+            const ev = args.evidence !== undefined ? String(args.evidence) : String(t.evidence || '');
+            if (!ev.trim()) throw new Error('验收门: accepted 必须提供非空 evidence（真实数字/证据路径）');
+            if (t.requiresReview) {
+              if (!t.isolation) throw new Error('验收门: requiresReview 任务缺少隔离 worktree');
+              const headNow = gitHead(t.isolation.repo, t.isolation.branch);
+              if (!t.review || t.review.verdict !== 'clean') throw new Error('验收门: 该任务 requiresReview=true，需要独立只读评审 clean（worker reported 会自动评审，或主脑调 foreman_task_review）。当前: ' + (t.review ? t.review.verdict : '无'));
+              if (t.review.commit !== headNow) throw new Error('验收门: 评审绑定 commit ' + String(t.review.commit || '').slice(0, 12) + ' 已过期，当前 HEAD=' + String(headNow).slice(0, 12) + '；需要重新评审。');
+            }
+          }
+          let mergeNote = '';
+          if (args.status === 'accepted' && t.autoMerge && t.isolation) {
+            const iso = t.isolation; const repo = iso.repo;
+            const br = gitBranch(repo);
+            if (br !== iso.baseBranch) throw new Error('合并门: 主仓当前分支是 ' + br + '，不是 base ' + iso.baseBranch + '；请切回 base 再验收/合并');
+            if (!gitClean(repo)) throw new Error('合并门: 主仓工作区不干净（有未提交/未跟踪改动）；请先提交或清理再合并');
+            const mg = gitRun(repo, ['merge', '--no-ff', '--no-edit', iso.branch], 120000);
+            if (!mg.ok) { gitRun(repo, ['merge', '--abort']); throw new Error('合并门: 合并 ' + iso.branch + ' 到 ' + iso.baseBranch + ' 失败（可能冲突）: ' + (mg.stderr || mg.stdout || mg.error).slice(0, 500)); }
+            iso.mergeCommit = gitHead(repo); iso.mergedAt = new Date().toISOString(); iso.mergeOutput = (mg.stdout || '').slice(0, 1000);
+            mergeNote = '\n合并: ' + iso.branch + ' → ' + iso.baseBranch + ' 成功（merge commit ' + String(iso.mergeCommit).slice(0, 12) + '）';
+          }
           const now = new Date().toISOString();
           if (args.status) { if (!STATUSES.includes(args.status)) throw new Error('未知状态: ' + args.status); t.status = args.status; }
           if (args.evidence !== undefined) t.evidence = String(args.evidence);
@@ -697,6 +824,14 @@ export function apply(ctx, config = {}) {
           if (t.status === 'rejected' && !String(t.evidence || t.note || '').trim()) throw new Error('退回必须给 evidence 或 note：哪条验收线没过');
           (t.history ||= []).push({ at: now, status: t.status, evidence: args.evidence || undefined, note: args.note || undefined });
           saveTask(root, t, readGoal());
+          let reviewNote = '';
+          if (t.status === 'reported' && t.requiresReview && t.isolation) {
+            try {
+              const rv = await runReview(t, { exec });
+              if (rv.ok) reviewNote = '\n独立评审（' + rv.review.provider + '/' + rv.review.model + '）: ' + rv.verdict + ' · commit ' + String(rv.head).slice(0, 12) + ' · ' + String(rv.review.summary || '').slice(0, 300) + (rv.verdict === 'clean' ? '' : '\n评审发现: ' + JSON.stringify((rv.review.findings || []).slice(0, 5)).slice(0, 700));
+              else reviewNote = '\n独立评审未完成: ' + String(rv.text || '').slice(0, 300);
+            } catch (e) { reviewNote = '\n独立评审异常: ' + String(e.message || e).slice(0, 200); }
+          }
           let planAdv = null; try { planAdv = applyPlanAfterTaskUpdate(t, prevStatus); } catch {}
           const planNote = planNoteOf(planAdv);
           try {
@@ -707,11 +842,11 @@ export function apply(ctx, config = {}) {
                 const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
                 const gw = readGoal();
                 const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
-                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + planNote }], source: { kind: 'user' }, id: crypto.randomUUID() });
+                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + reviewNote + planNote }], source: { kind: 'user' }, id: crypto.randomUUID() });
               }
             }
           } catch {}
-          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + planNote };
+          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + reviewNote + planNote + mergeNote };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
       },
     },
@@ -777,7 +912,16 @@ export function apply(ctx, config = {}) {
             agentOptions = { provider: ws.workerProvider, model: ws.workerModel, maxTokens: Number(cfg.workerMaxTokens) || 8192 };
             workerLabel = 'Worker fresh ' + sid + ' (' + ws.workerProvider + '/' + ws.workerModel + ')';
           }
-          const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions };
+          let workerCwd = 'D:\\HarnessWork';
+          let isoNote = '';
+          if (t.isolate) {
+            const iso = setupIsolation(t);
+            if (!iso.ok) return { ok: false, text: '拒绝：无法创建写入隔离 worktree — ' + iso.error };
+            captureReviewer(t, exec);
+            workerCwd = t.isolation.worktreePath;
+            isoNote = ' 【写入隔离】你工作在独立 git worktree：' + t.isolation.worktreePath + '（分支 ' + t.isolation.branch + '，base ' + t.isolation.baseBranch + '@' + t.isolation.baseCommit.slice(0, 12) + '）。只改这个 worktree 里的文件；完成前必须 git add && git commit 到该分支（主控只评审/合并已提交的 diff）。';
+          }
+          const opts = { sessionId: sid, meta: { cwd: workerCwd, agentPreset: 'standard', ...(leadId ? { parentSession: leadId } : {}) }, agentOptions };
           if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
           // 注意：实测 worker 活跃期间重载插件仍可能让 worker 被 aborted/disposed；等 worker 结束再重载/升级。
           // rootCtx.agents 会被 Cordis 的 inject 守卫拦住；用 rootCtx.get('agents') 取 root 绑定的那条 traces。
@@ -796,8 +940,21 @@ export function apply(ctx, config = {}) {
           } catch (e) { attachErr = String(e.message || e); }
           spawned.set(sid, handle);
           const cardPath = path.join(root, 'tasks', t.id + '.md');
-          const replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字（这会自动唤醒主控 ' + leadId + ' 来验收）。过程中如需给主脑发消息/汇报进度，用本插件内置工具 foreman_send_message（to="' + leadId + '"、content="≤10 行摘要"）；不要依赖外部插件，不要用别的工具乱发，也**不要再 spawn worker**。结束后由主控从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
-          const text = '【大肥鱼任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardPath + '\n\n' + renderCard(t, readGoal()) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
+          let replyRule = leadId ? ('回报写到 ' + t.reportPath + '，并调用 foreman_task_update 把本卡 status 设为 reported、evidence 填关键数字（这会自动唤醒主控 ' + leadId + ' 来验收）。过程中如需给主脑发消息/汇报进度，用本插件内置工具 foreman_send_message（to="' + leadId + '"、content="≤10 行摘要"）；不要依赖外部插件，不要用别的工具乱发，也**不要再 spawn worker**。结束后由主控从任务卡状态取结果。') : ('回报写到 ' + t.reportPath + '，然后回一句 ≤10 行摘要。');
+          if (isoNote) replyRule += isoNote;
+          let cardForWorker = cardPath;
+          if (t.isolation) {
+            cardForWorker = path.join(root, 'tasks', t.id + '.worker.md');
+            let c = renderCard(t, readGoal());
+            c = rewriteRepoPaths(c, t.isolation.repo, t.isolation.worktreePath);
+            if (t.repo && t.repo !== t.isolation.repo) c = rewriteRepoPaths(c, t.repo, t.isolation.worktreePath);
+            fs.writeFileSync(cardForWorker, c + '\n\n' + isoNote + '\n', 'utf8');
+          }
+          let text = '【大肥鱼任务卡 ' + t.id + '】请先 read 整张卡再按卡执行：' + cardForWorker + '\n\n' + renderCard(t, readGoal()) + '\n\n' + replyRule + (args.prompt ? '\n' + args.prompt : '');
+          if (t.isolation) {
+            text = rewriteRepoPaths(text, t.isolation.repo, t.isolation.worktreePath);
+            if (t.repo && t.repo !== t.isolation.repo) text = rewriteRepoPaths(text, t.repo, t.isolation.worktreePath);
+          }
           const msg = { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() };
           handle.agent.followup(msg);
           t.status = 'dispatched'; t.worker = workerLabel; if (leadId) t.leadSessionId = leadId;
@@ -915,6 +1072,9 @@ export function apply(ctx, config = {}) {
         goal: { type: 'string', description: '总目标文本；省略则用已设置的自我迭代总目标' },
         enforce: { type: 'boolean', description: 'true（默认）= 强制执行：spawn 只允许关联本计划的 ready 任务项' },
         autoAdvance: { type: 'boolean', description: 'true（默认）= 任务卡 accepted 后自动把计划项标 done，并自动生成下一张 ready 任务卡' },
+        repo: { type: 'string', description: '可选：git 仓库绝对路径（如 D:/HarnessWork/engine-2060）。isolate=true 时每个任务会从 base 分支创建独立 branch + worktree' },
+        isolate: { type: 'boolean', description: 'true = 写入隔离：每个 worker 在独立 git worktree/branch 中开发并提交；requiresReview 默认随之为 true；accepted 时自动合并回 base' },
+        requiresReview: { type: 'boolean', description: 'true = accepted 前必须有独立只读评审（clean + 绑定当前 HEAD）；默认 = isolate' },
         replace: { type: 'boolean', description: 'true = 覆盖已有计划（旧任务卡不再关联新计划）' },
         items: { type: 'array', description: '任务拆分列表（按执行顺序，最多 50 项）', items: { type: 'object', properties: {
           id: { type: 'string', description: '可选；缺省 P1..Pn' },
@@ -935,6 +1095,10 @@ export function apply(ctx, config = {}) {
           if (args.items.length > 50) return { ok: false, text: 'items 最多 50 项' };
           const goalText = String(args.goal || '').trim() || readGoal().text;
           if (!goalText) return { ok: false, text: '没有总目标：请先 foreman_goal_set 设置自我迭代总目标，或在 args.goal 里给出计划目标。' };
+          const isolate = args.isolate === true;
+          const repo = String(args.repo || '').trim().replace(/\\/g, '/');
+          if (isolate && !repo) return { ok: false, text: 'isolate=true 需要 repo（git 仓库绝对路径）' };
+          const requiresReview = args.requiresReview != null ? args.requiresReview !== false : isolate;
           const now = new Date().toISOString();
           const items = [];
           const seen = new Set();
@@ -974,6 +1138,7 @@ export function apply(ctx, config = {}) {
             id: 'plan-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'),
             title: String(args.title || '自我迭代计划').slice(0, 200), goal: goalText,
             status: 'active', enforce: args.enforce !== false, autoAdvance: args.autoAdvance !== false,
+            repo, isolate, requiresReview, autoMerge: isolate && requiresReview,
             createdAt: now, updatedAt: now, items,
           };
           savePlan(plan);
@@ -1055,6 +1220,29 @@ export function apply(ctx, config = {}) {
           savePlan(plan);
           return { ok: true, text: '已更新计划项 ' + it.id + '\n' + renderPlan(plan) };
         } catch (e) { return { ok: false, text: 'foreman_plan_update 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_task_review',
+      description: '主脑对带写入隔离（isolate worktree/branch）的任务做独立只读评审：插件读取该任务分支相对 base 的已提交 diff，调用评审模型（全新独立上下文、没有任何工具、不能改文件），输出 verdict clean/issues 并把 review 绑定到当前 HEAD commit。accept 硬门禁要求 review.verdict=clean 且 commit 等于当前 HEAD；worker 新 commit 后旧评审自动过期需重评。默认用 spawn 时捕获的主脑模型；可用 provider/model 覆盖。worker 不能调用。',
+      parameters: { type: 'object', properties: {
+        task_id: { type: 'string', description: '任务卡 id' },
+        provider: { type: 'string', description: '可选：评审模型 provider（默认用 spawn 时捕获的主脑模型）' },
+        model: { type: 'string', description: '可选：评审模型 model' },
+      }, required: ['task_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          if (callerIsWorker(exec)) return { ok: false, text: '拒绝：worker 不能调用评审（只有主脑能发起独立评审）' };
+          const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          const t = loadTask(root, args.task_id);
+          if (t.leadSessionId && callerId && callerId !== String(t.leadSessionId)) return { ok: false, text: '拒绝：只有这张卡的主脑 ' + t.leadSessionId + ' 能发起评审' };
+          if (!t.isolation) return { ok: false, text: '该任务没有隔离 worktree（不是 isolate 任务），无法评审 diff。' };
+          const rv = await runReview(t, { provider: args.provider, model: args.model, exec });
+          if (!rv.ok) return { ok: false, text: 'foreman_task_review: ' + String(rv.text || '评审失败') };
+          const findings = (rv.review.findings || []).slice(0, 10).map((f) => '- [' + (f.severity || '?') + '] ' + (f.file || '') + (f.line ? ':' + f.line : '') + ' — ' + (f.issue || '')).join('\n');
+          return { ok: true, text: '独立评审完成（' + rv.review.provider + '/' + rv.review.model + '）: ' + rv.verdict + ' · commit ' + String(rv.head).slice(0, 12) + ' · ' + String(rv.review.summary || '') + (findings ? ('\n' + findings) : '') + (rv.verdict === 'clean' ? '\nverdict=clean 且绑定当前 HEAD，可 foreman_task_update(status="accepted") 验收（会自动合并回 base）。' : '\nverdict=issues：请退回/让 worker 修复并重新 commit，再重新评审。') };
+        } catch (e) { return { ok: false, text: 'foreman_task_review 失败: ' + String(e.message || e) }; }
       },
     },
     {
