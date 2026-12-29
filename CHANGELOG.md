@@ -6,6 +6,13 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.8.0 · 2026-12-29 — 自我迭代 2.0：结构化任务拆分 DAG + 硬门禁 + 自动推进
+- 新增任务拆分计划（`plan.json`）：`foreman_plan_create` 把总目标拆成带依赖 `dependsOn` / 验收 `accept` 的任务项（最多 50 项，自动校验缺依赖 / 重复 / 依赖环）
+- 新增 `foreman_plan_get` / `foreman_plan_next` / `foreman_plan_update`：查看进度、为 ready 项生成任务卡、手动重置 / 阻塞
+- 硬门禁（代码级，不靠提示词）：计划 `enforce=true` 时 `spawn_worker` 只允许关联该计划 ready 任务项的任务卡；worker 不能建卡 / 拆计划 / 验收 / 退回；只有主脑可 `accepted/rejected`；同一时间默认只允许一个活跃 worker（`config.singleWorker`，`force` 可并行）
+- 自动推进：任务卡 `accepted` 后自动把计划项标 `done` + 自动生成下一张 ready 任务卡并在唤醒 / 结果里通知主脑；`rejected` 重置 `pending`，`blocked` 标 `blocked`；全部完成自动标记 plan `done`
+- 设置页新增「🧭 自我迭代计划（任务拆分）」面板：进度 done/total、enforce/autoAdvance、每项状态 / 依赖 / 绑定任务卡 / note
+
 ## v0.7.0 · 2026-12-29 — 产品迭代列表 + B站署名 + 内置跨会话通信
 - 设置页新增「📜 产品迭代列表」：默认只显示最新 5 条，可展开查看完整名单（全部 17 个版本）
 - 制作者署名：B站「冥河老师145」（UID 498677379），写入 package.json / README / 设置页

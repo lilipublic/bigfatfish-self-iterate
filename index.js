@@ -275,6 +275,124 @@ export function apply(ctx, config = {}) {
     return l.join('\n');
   }
 
+  // --- structured self-iteration plan: task-breakdown DAG + hard gates + auto-advance ---
+  const planFile = path.join(root, 'plan.json');
+  function readPlan() {
+    try { const j = JSON.parse(fs.readFileSync(planFile, 'utf8')); if (j && Array.isArray(j.items)) return j; } catch {}
+    return null;
+  }
+  function savePlan(p) {
+    p.updatedAt = new Date().toISOString();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(planFile, JSON.stringify(p, null, 2) + '\n', 'utf8');
+    return p;
+  }
+  function planItemStatus(plan, id) { const it = plan.items.find((x) => x.id === id); return it ? it.status : 'missing'; }
+  function planReadyItems(plan) {
+    return plan.items.filter((it) => it.status === 'pending' && (it.dependsOn || []).every((d) => planItemStatus(plan, d) === 'done'));
+  }
+  function planProgress(plan) {
+    const total = plan.items.length;
+    const done = plan.items.filter((x) => x.status === 'done').length;
+    const active = plan.items.find((x) => x.status === 'in_progress' && x.taskId);
+    const ready = planReadyItems(plan);
+    return { total, done, activeItemId: active ? active.id : '', activeTaskId: active ? active.taskId : '', nextReadyId: ready.length ? ready[0].id : '' };
+  }
+  function planView(plan) {
+    if (!plan) return null;
+    const readyIds = new Set(planReadyItems(plan).map((x) => x.id));
+    return {
+      id: plan.id, title: plan.title || '', goal: plan.goal || '', status: plan.status || 'active',
+      enforce: plan.enforce !== false, autoAdvance: plan.autoAdvance !== false,
+      progress: planProgress(plan),
+      items: plan.items.map((it) => ({
+        id: it.id, title: it.title || '', description: it.description || '', accept: it.accept || [], budget: it.budget || '',
+        dependsOn: it.dependsOn || [], status: it.status || 'pending', taskId: it.taskId || '', evidence: it.evidence || '', note: it.note || '',
+        ready: readyIds.has(it.id), updatedAt: it.updatedAt || '',
+      })),
+    };
+  }
+  function renderPlan(plan) {
+    if (!plan) return '（还没有自我迭代计划）';
+    const pg = planProgress(plan);
+    const l = ['自我迭代计划 ' + plan.id + (plan.title ? ' · ' + plan.title : ''),
+      '状态: ' + (plan.status || 'active') + ' · 进度 ' + pg.done + '/' + pg.total + ' · enforce=' + (plan.enforce !== false) + ' · autoAdvance=' + (plan.autoAdvance !== false)];
+    if (plan.goal) l.push('目标: ' + String(plan.goal).slice(0, 600));
+    const ready = new Set(planReadyItems(plan).map((x) => x.id));
+    for (const it of plan.items) {
+      const badge = it.status === 'done' ? '✓' : it.status === 'in_progress' ? '▶' : it.status === 'blocked' ? '⛔' : (ready.has(it.id) ? '○ ready' : '○');
+      l.push('- ' + badge + ' ' + it.id + ' ' + (it.title || '') + ' | status=' + (it.status || 'pending') + (it.dependsOn && it.dependsOn.length ? (' | depends=' + it.dependsOn.join(',')) : '') + (it.taskId ? (' | task=' + it.taskId) : ''));
+      if (it.note) l.push('    note: ' + String(it.note).slice(0, 240));
+    }
+    if (pg.activeTaskId) l.push('当前进行中任务卡: ' + pg.activeTaskId);
+    else if (pg.nextReadyId) l.push('下一可执行项: ' + pg.nextReadyId + '（用 foreman_plan_next 生成任务卡）');
+    else if (pg.done === pg.total) l.push('全部计划项已完成。');
+    return l.join('\n');
+  }
+  function createTaskFromPlanItem(plan, item) {
+    const now = new Date().toISOString();
+    const t = {
+      id: newId(), title: String(item.title || '').trim() || ('计划项 ' + item.id),
+      goal: String(item.description || item.title || '').trim() || ('完成计划项 ' + item.id),
+      inputs: toArr(item.inputs), deliverables: toArr(item.deliverables), accept: toArr(item.accept),
+      budget: String(item.budget || ''), stop: toArr(item.stop), worker: 'Worker（计划项 ' + item.id + '）',
+      status: 'created', createdAt: now, updatedAt: now, evidence: '', note: '', planId: plan.id, planItemId: item.id,
+      history: [{ at: now, status: 'created', note: 'from plan ' + plan.id + ' item ' + item.id }],
+    };
+    saveTask(root, t, readGoal());
+    return t;
+  }
+  function applyPlanAfterTaskUpdate(t, prevStatus) {
+    const plan = readPlan();
+    if (!plan || !t.planId || !t.planItemId || plan.id !== t.planId) return null;
+    const item = plan.items.find((x) => x.id === t.planItemId);
+    if (!item) return null;
+    let changed = false; const now = new Date().toISOString();
+    if (t.status === 'accepted' && item.status !== 'done') {
+      item.status = 'done'; item.evidence = String(t.evidence || '').slice(0, 2000); item.updatedAt = now; changed = true;
+    } else if (t.status === 'rejected' && prevStatus !== 'rejected') {
+      item.status = 'pending'; item.taskId = ''; item.note = 'rejected: ' + String(t.evidence || t.note || '').slice(0, 500); item.updatedAt = now; changed = true;
+    } else if (t.status === 'blocked' && item.status !== 'blocked') {
+      item.status = 'blocked'; item.note = String(t.evidence || t.note || '').slice(0, 500); item.updatedAt = now; changed = true;
+    } else if ((t.status === 'dispatched' || t.status === 'reported') && item.status === 'pending') {
+      item.status = 'in_progress'; item.taskId = t.id; item.updatedAt = now; changed = true;
+    }
+    if (changed) savePlan(plan);
+    let adv = null;
+    if (t.status === 'accepted' && prevStatus !== 'accepted') {
+      if (plan.items.every((x) => x.status === 'done')) {
+        plan.status = 'done'; savePlan(plan); adv = { allDone: true };
+      } else if (plan.autoAdvance !== false) {
+        const activeItem = plan.items.find((x) => x.status === 'in_progress' && x.taskId && x.id !== item.id);
+        if (activeItem) adv = { reason: 'active', activeTaskId: activeItem.taskId };
+        else {
+          const ready = planReadyItems(plan);
+          if (ready.length) {
+            const nx = ready[0];
+            const nt = createTaskFromPlanItem(plan, nx);
+            nx.taskId = nt.id; nx.status = 'in_progress'; nx.updatedAt = now; savePlan(plan);
+            adv = { nextTask: nt, item: nx };
+          } else adv = { stuck: true, reason: plan.items.some((x) => x.status === 'blocked') ? 'blocked' : 'no-ready' };
+        }
+      } else adv = { reason: 'autoAdvance-off' };
+    }
+    return { plan, adv };
+  }
+  function planNoteOf(res) {
+    if (!res || !res.adv) return '';
+    const pg = planProgress(res.plan);
+    const pr = '（进度 ' + pg.done + '/' + pg.total + '）';
+    if (res.adv.nextTask) return '\n【计划自动推进】' + pr + ' 已自动生成下一项任务卡 ' + res.adv.nextTask.id + '（计划项 ' + res.adv.item.id + ' · ' + res.adv.item.title + '），请用 foreman_spawn_worker 派活。';
+    if (res.adv.allDone) return '\n【计划完成】' + pr + ' 全部计划项已完成。';
+    if (res.adv.stuck) return '\n【计划提示】' + pr + ' 没有可执行的下一项（' + (res.adv.reason === 'blocked' ? '有 blocked 项需处理' : '无 ready 项') + '）。';
+    if (res.adv.reason === 'active') return '\n【计划提示】' + pr + ' 有其它进行中任务卡 ' + (res.adv.activeTaskId || '') + '，未自动生成下一张。';
+    return '';
+  }
+  function callerIsWorker(exec) {
+    const id = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+    return !!(id && spawned.has(id));
+  }
+
   // --- executor mode: qwen = 主脑指挥本地千问; self = 主脑指挥同模型子代理（自我迭代） ---
   const MODES = ['qwen', 'self'];
   const DEFAULT_CONTINUE_PROMPT = '上一轮回答因达到输出 token 上限被截断。请立即从中断处继续：紧接着已输出内容的最后一个字符继续写，不要重复已经输出的内容，不要重新开头、复述前文或总结。如果刚才正在写文件或代码，直接在断点续写或继续调用工具，直到当前任务真正完成。';
@@ -380,6 +498,7 @@ export function apply(ctx, config = {}) {
       version: PKG_META.version || '',
       author: PKG_META.author || '',
       changelog: readChangelog(),
+      plan: planView(readPlan()),
       root, generatedAt: new Date().toISOString(),
     };
   }
@@ -462,7 +581,7 @@ export function apply(ctx, config = {}) {
   const defs = [
     {
       name: 'foreman_task_create',
-      description: '大肥鱼建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 整张卡（会自动带上自我迭代总目标）。建完用 foreman_spawn_worker 派给执行组（或内置的 foreman_send_message 发给已有会话）；验收用 foreman_task_update(status=accepted/rejected, evidence=...)。',
+      description: '大肥鱼（主脑）建一张任务卡（一任务一卡）：写清目标、输入路径、交付物、验收线、预算/停手。返回任务 id + 整张卡（自动带自我迭代总目标）。若当前有强制执行中的自我迭代计划，任务卡应来自 foreman_plan_next（或传 plan_item_id 关联计划项），否则 foreman_spawn_worker 会被硬门禁拒绝。worker 不能调用本工具。',
       parameters: { type: 'object', properties: {
         title: { type: 'string', description: '短标题' },
         goal: { type: 'string', description: '目标（做什么、为什么、边界；方法留给执行组）' },
@@ -472,20 +591,41 @@ export function apply(ctx, config = {}) {
         budget: { type: 'string', description: '预算/时间盒（例如 30 分钟/3 次尝试）' },
         stop: { ...ARR, description: '停手条件（撞到哪条线就停并回报）' },
         worker: { type: 'string', description: '执行组（默认 Qwen4-35B）' },
+        plan_item_id: { type: 'string', description: '可选：关联自我迭代计划项 id（如 P1）；有 enforce 计划时也可用 foreman_plan_next 自动生成' },
       }, required: ['title', 'goal'], additionalProperties: false },
       output: OUTPUT,
-      async execute(args = {}) {
+      async execute(args = {}, exec) {
         try {
+          const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          if (callerId && spawned.has(callerId)) return { ok: false, text: '拒绝：worker 不能建任务卡（只有主脑能建卡/拆计划）' };
           const now = new Date().toISOString();
           const t = { id: newId(), title: String(args.title || '').trim(), goal: String(args.goal || '').trim(),
             inputs: toArr(args.inputs), deliverables: toArr(args.deliverables), accept: toArr(args.accept),
             budget: String(args.budget || ''), stop: toArr(args.stop), worker: String(args.worker || 'Qwen4-35B（本地 8083）'),
             status: 'created', createdAt: now, updatedAt: now, evidence: '', note: '', history: [{ at: now, status: 'created' }] };
           if (!t.title) throw new Error('title 不能为空');
+          let plan = null, pitem = null;
+          if (args.plan_item_id) {
+            plan = readPlan();
+            if (!plan) return { ok: false, text: 'plan_item_id 给了但还没有自我迭代计划；先 foreman_plan_create 建计划。' };
+            if (plan.status === 'done') return { ok: false, text: '拒绝：自我迭代计划已完成，不能再关联计划项。' };
+            pitem = plan.items.find((x) => x.id === String(args.plan_item_id));
+            if (!pitem) return { ok: false, text: '计划项不存在: ' + args.plan_item_id + '；用 foreman_plan_get 查看。' };
+            if (pitem.status === 'done') return { ok: false, text: '拒绝：计划项 ' + pitem.id + ' 已完成。' };
+            if (pitem.status === 'blocked') return { ok: false, text: '拒绝：计划项 ' + pitem.id + ' 当前为 blocked；请先 foreman_plan_update 重置为 pending。' };
+            if (pitem.taskId && pitem.taskId !== t.id) return { ok: false, text: '拒绝：计划项 ' + pitem.id + ' 已绑定任务卡 ' + pitem.taskId + '（如需重做请先 foreman_plan_update 把该项重置为 pending）。' };
+            const un = (pitem.dependsOn || []).filter((d) => planItemStatus(plan, d) !== 'done');
+            if (un.length) return { ok: false, text: '拒绝：计划项 ' + pitem.id + ' 的前置依赖未完成: ' + un.join(', ') };
+            t.planId = plan.id; t.planItemId = pitem.id;
+          }
           const goal = readGoal();
           saveTask(root, t, goal);
+          if (plan && pitem) {
+            pitem.taskId = t.id; pitem.status = 'in_progress'; pitem.updatedAt = new Date().toISOString();
+            savePlan(plan);
+          }
           const goalHint = goal.text ? '' : '\n\n提示：还没有设置「自我迭代总目标」，可在 设置 → 大肥鱼 · 自我迭代 里填写（或调 foreman_goal_set）。';
-          return { ok: true, text: '已建任务卡 ' + t.id + '（' + path.join(root, 'tasks', t.id + '.md') + '）\n\n' + renderCard(t, goal) + '\n\n→ 用 foreman_spawn_worker 派给执行组，或用内置 foreman_send_message 发给已有执行会话。' + goalHint };
+          return { ok: true, text: '已建任务卡 ' + t.id + '（' + path.join(root, 'tasks', t.id + '.md') + '）' + (pitem ? ' [计划项 ' + pitem.id + ']' : '') + '\n\n' + renderCard(t, goal) + '\n\n→ 用 foreman_spawn_worker 派给执行组，或用内置 foreman_send_message 发给已有执行会话。' + goalHint };
         } catch (e) { return { ok: false, text: 'foreman_task_create 失败: ' + String(e.message || e) }; }
       },
     },
@@ -541,6 +681,13 @@ export function apply(ctx, config = {}) {
       async execute(args = {}, exec) {
         try {
           const t = loadTask(root, args.id);
+          const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
+          if (args.status && (args.status === 'accepted' || args.status === 'rejected')) {
+            if (spawned.has(callerId)) return { ok: false, text: '拒绝：worker 不能验收/退回任务（只能 reported/blocked）；只有主脑能验收。' };
+            if (t.leadSessionId && callerId && callerId !== String(t.leadSessionId)) return { ok: false, text: '拒绝：只有这张卡的主脑 ' + t.leadSessionId + ' 能验收/退回（caller=' + callerId + '）。' };
+          }
+          if (args.status === 'dispatched' && spawned.has(callerId)) return { ok: false, text: '拒绝：worker 不能把任务状态改为 dispatched。' };
+          const prevStatus = t.status;
           const now = new Date().toISOString();
           if (args.status) { if (!STATUSES.includes(args.status)) throw new Error('未知状态: ' + args.status); t.status = args.status; }
           if (args.evidence !== undefined) t.evidence = String(args.evidence);
@@ -550,8 +697,9 @@ export function apply(ctx, config = {}) {
           if (t.status === 'rejected' && !String(t.evidence || t.note || '').trim()) throw new Error('退回必须给 evidence 或 note：哪条验收线没过');
           (t.history ||= []).push({ at: now, status: t.status, evidence: args.evidence || undefined, note: args.note || undefined });
           saveTask(root, t, readGoal());
+          let planAdv = null; try { planAdv = applyPlanAfterTaskUpdate(t, prevStatus); } catch {}
+          const planNote = planNoteOf(planAdv);
           try {
-            const callerId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : '';
             if (readEnabled() && (t.status === 'reported' || t.status === 'blocked') && t.leadSessionId && callerId !== String(t.leadSessionId)) {
               const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
               const lead = ag && typeof ag.get === 'function' ? ag.get(t.leadSessionId) : undefined;
@@ -559,11 +707,11 @@ export function apply(ctx, config = {}) {
                 const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
                 const gw = readGoal();
                 const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
-                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote }], source: { kind: 'user' }, id: crypto.randomUUID() });
+                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + planNote }], source: { kind: 'user' }, id: crypto.randomUUID() });
               }
             }
           } catch {}
-          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') };
+          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + planNote };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
       },
     },
@@ -583,9 +731,28 @@ export function apply(ctx, config = {}) {
           if (leadId && spawned.has(leadId)) return { ok: false, text: '拒绝：spawn 出来的 worker 不能再 spawn worker（只有主控能派活）: ' + leadId };
           if (t.leadSessionId && leadId && t.leadSessionId !== leadId) return { ok: false, text: '拒绝：这张任务卡的主控是 ' + t.leadSessionId + '，你不是主控（' + leadId + '）' };
           if (!readEnabled()) return { ok: false, text: '大肥鱼插件当前为「已停止」状态（settings.json enabled=false）；请在 设置 → 大肥鱼 · 自我迭代 里点「启用插件」后再派活' };
+          try {
+            const plan = readPlan();
+            if (plan && plan.status !== 'done' && plan.enforce !== false) {
+              if (t.planId !== plan.id || !t.planItemId) return { ok: false, text: '拒绝：当前有强制执行中的自我迭代计划 ' + plan.id + '（' + (plan.title || '') + '）。任务卡必须关联计划项；请用 foreman_plan_next 生成下一张卡（或 foreman_task_create 传 plan_item_id）。' };
+              const it = plan.items.find((x) => x.id === t.planItemId);
+              if (!it) return { ok: false, text: '拒绝：计划项 ' + t.planItemId + ' 不存在。' };
+              if (it.status === 'done') return { ok: false, text: '拒绝：计划项 ' + it.id + ' 已完成。' };
+              if (it.status === 'blocked') return { ok: false, text: '拒绝：计划项 ' + it.id + ' 当前为 blocked，不能派活。' };
+              if (it.taskId && it.taskId !== t.id) return { ok: false, text: '拒绝：计划项 ' + it.id + ' 已绑定任务卡 ' + it.taskId + '。' };
+              const un = (it.dependsOn || []).filter((d) => planItemStatus(plan, d) !== 'done');
+              if (un.length) return { ok: false, text: '拒绝：计划项 ' + it.id + ' 的前置依赖未完成: ' + un.join(', ') };
+            }
+          } catch {}
           if (t.status === 'dispatched' && !args.force) return { ok: false, text: '拒绝：任务卡 ' + t.id + ' 已经是 dispatched（可能已有 worker 在跑）；不许重复 spawn。确实要重派请传 force:true' };
           const agents = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
           if (!agents || typeof agents.create !== 'function') return { ok: false, text: 'ctx.agents 不可用' };
+          if (cfg.singleWorker !== false && !args.force) {
+            try {
+              const active = readAllTasks().find((x) => x.id !== t.id && x.status === 'dispatched' && sidOfTask(x) && (() => { try { return !!(typeof agents.get === 'function' && agents.get(sidOfTask(x))); } catch { return false; } })());
+              if (active) return { ok: false, text: '拒绝：已有活跃 worker ' + sidOfTask(active) + '（任务 ' + active.id + '，status=dispatched）。同一时间只允许一个 worker；等它回报/验收后再派下一张（确需并行可传 force:true）。' };
+            } catch {}
+          }
           const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
           const sid = 'session-' + crypto.randomUUID();
           const mode = readMode();
@@ -739,6 +906,156 @@ export function apply(ctx, config = {}) {
       parameters: { type: 'object', properties: { days: { type: 'number', description: '回看天数（默认 7）' } }, additionalProperties: false },
       output: OUTPUT,
       async execute(args = {}) { try { const days = Math.max(1, Math.min(90, Number(args.days) || 7)); const c = costReport(cfg, days); const lu = scanLocalUsage(cfg, days, root); return { ok: c.ok, text: c.text + '\n\n' + lu.text }; } catch (e) { return { ok: false, text: 'foreman_cost 失败: ' + String(e.message || e) }; } },
+    },
+    {
+      name: 'foreman_plan_create',
+      description: '把「自我迭代总目标」拆成结构化的任务计划（任务拆分 DAG）：items 是有依赖的任务项（id 可省略自动 P1..Pn；title/description/accept/dependsOn/inputs/deliverables/budget/stop）。写入 <root>/plan.json。计划存在且 enforce=true 时，foreman_spawn_worker 会硬性拒绝任何未关联计划项（或依赖未完成）的任务卡；worker 不能改计划。已有计划需传 replace:true 才覆盖。',
+      parameters: { type: 'object', properties: {
+        title: { type: 'string', description: '计划标题（可选）' },
+        goal: { type: 'string', description: '总目标文本；省略则用已设置的自我迭代总目标' },
+        enforce: { type: 'boolean', description: 'true（默认）= 强制执行：spawn 只允许关联本计划的 ready 任务项' },
+        autoAdvance: { type: 'boolean', description: 'true（默认）= 任务卡 accepted 后自动把计划项标 done，并自动生成下一张 ready 任务卡' },
+        replace: { type: 'boolean', description: 'true = 覆盖已有计划（旧任务卡不再关联新计划）' },
+        items: { type: 'array', description: '任务拆分列表（按执行顺序，最多 50 项）', items: { type: 'object', properties: {
+          id: { type: 'string', description: '可选；缺省 P1..Pn' },
+          title: { type: 'string' },
+          description: { type: 'string', description: '给 worker 的详细目标/输入/边界（会作为任务卡 goal）' },
+          accept: { ...ARR, description: '验收线（会作为任务卡 accept）' },
+          dependsOn: { ...ARR, description: '前置计划项 id 列表（全部 done 后才 ready）' },
+          inputs: { ...ARR }, deliverables: { ...ARR }, budget: { type: 'string' }, stop: { ...ARR },
+        }, required: ['title'], additionalProperties: false } },
+      }, required: ['items'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          if (callerIsWorker(exec)) return { ok: false, text: '拒绝：worker 不能创建/修改自我迭代计划（只有主脑能拆任务）' };
+          const old = readPlan();
+          if (old && !args.replace) return { ok: false, text: '已存在自我迭代计划 ' + old.id + '（' + renderPlan(old) + '）。\n如确认覆盖请传 replace:true。' };
+          if (!Array.isArray(args.items) || !args.items.length) return { ok: false, text: 'items 不能为空（至少一个任务项）' };
+          if (args.items.length > 50) return { ok: false, text: 'items 最多 50 项' };
+          const goalText = String(args.goal || '').trim() || readGoal().text;
+          if (!goalText) return { ok: false, text: '没有总目标：请先 foreman_goal_set 设置自我迭代总目标，或在 args.goal 里给出计划目标。' };
+          const now = new Date().toISOString();
+          const items = [];
+          const seen = new Set();
+          args.items.forEach((raw, i) => {
+            const r = raw && typeof raw === 'object' ? raw : {};
+            const id = r.id != null && String(r.id).trim() ? String(r.id).trim() : ('P' + (i + 1));
+            if (!/^[A-Za-z0-9_-]{1,16}$/.test(id)) throw new Error('计划项 id 非法: ' + id + '（只允许字母数字_-，1-16 字符）');
+            if (seen.has(id)) throw new Error('计划项 id 重复: ' + id);
+            seen.add(id);
+            const title = String(r.title || '').trim();
+            if (!title) throw new Error('计划项 ' + id + ' 的 title 不能为空');
+            items.push({
+              id, title: title.slice(0, 200), description: String(r.description || title).slice(0, 4000),
+              inputs: toArr(r.inputs), deliverables: toArr(r.deliverables), accept: toArr(r.accept),
+              budget: String(r.budget || ''), stop: toArr(r.stop), dependsOn: toArr(r.dependsOn).map(String),
+              status: 'pending', taskId: '', evidence: '', note: '', createdAt: now, updatedAt: now,
+            });
+          });
+          const byId = new Map(items.map((x) => [x.id, x]));
+          for (const it of items) {
+            for (const d of it.dependsOn) {
+              if (d === it.id) throw new Error('计划项 ' + it.id + ' 不能依赖自己');
+              if (!byId.has(d)) throw new Error('计划项 ' + it.id + ' 依赖不存在的项: ' + d);
+            }
+          }
+          const mark = new Map();
+          const visit = (id) => {
+            const st = mark.get(id);
+            if (st === 1) throw new Error('计划依赖存在环: ' + id);
+            if (st === 2) return;
+            mark.set(id, 1);
+            for (const d of byId.get(id).dependsOn) visit(d);
+            mark.set(id, 2);
+          };
+          for (const it of items) visit(it.id);
+          const plan = {
+            id: 'plan-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'),
+            title: String(args.title || '自我迭代计划').slice(0, 200), goal: goalText,
+            status: 'active', enforce: args.enforce !== false, autoAdvance: args.autoAdvance !== false,
+            createdAt: now, updatedAt: now, items,
+          };
+          savePlan(plan);
+          return { ok: true, text: '已创建自我迭代计划（任务拆分 ' + items.length + ' 项）\n\n' + renderPlan(plan) + '\n\n→ 用 foreman_plan_next 为第一个 ready 项生成任务卡，再 foreman_spawn_worker 派活；之后每张卡 accepted 会自动推进下一项。' };
+        } catch (e) { return { ok: false, text: 'foreman_plan_create 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_plan_get',
+      description: '查看当前自我迭代计划（任务拆分 DAG）：总目标、enforce/autoAdvance、进度 done/total、每个计划项状态（pending/in_progress/done/blocked）、依赖、绑定任务卡、ready 标记、evidence/note、下一可执行项。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: OUTPUT,
+      async execute() {
+        try { const plan = readPlan(); if (!plan) return { ok: true, text: '还没有自我迭代计划。主脑可用 foreman_plan_create 把总目标拆成带依赖的任务项。' }; return { ok: true, text: renderPlan(plan) }; }
+        catch (e) { return { ok: false, text: 'foreman_plan_get 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_plan_next',
+      description: '按计划推进：为第一个 ready（pending 且所有 dependsOn 已 done）的计划项生成任务卡并绑定（项状态→in_progress）。若已有进行中/待派发的计划任务卡则直接返回它，不重复建卡。worker 不能调用。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          if (callerIsWorker(exec)) return { ok: false, text: '拒绝：worker 不能调用 foreman_plan_next（只有主脑能拆/派任务）' };
+          const plan = readPlan();
+          if (!plan) return { ok: false, text: '还没有自我迭代计划；先 foreman_plan_create。' };
+          if (plan.status === 'done') return { ok: false, text: '自我迭代计划已完成（' + plan.id + '）。' };
+          const pg = planProgress(plan);
+          if (pg.activeTaskId) {
+            const ex = readAllTasks().find((x) => x.id === pg.activeTaskId);
+            if (ex && ['created', 'dispatched', 'reported'].includes(ex.status)) {
+              let txt = '当前已有进行中任务卡 ' + ex.id + ' [' + ex.status + '] ' + ex.title + '\n\n' + renderCard(ex, readGoal());
+              if (ex.status === 'created') txt += '\n\n→ 用 foreman_spawn_worker(task_id="' + ex.id + '") 派活。';
+              return { ok: true, text: txt };
+            }
+          }
+          const ready = planReadyItems(plan);
+          if (!ready.length) return { ok: false, text: '没有可执行的下一项（可能全部 blocked 或依赖未完成）。\n' + renderPlan(plan) };
+          const it = ready[0];
+          const t = createTaskFromPlanItem(plan, it);
+          it.taskId = t.id; it.status = 'in_progress'; it.updatedAt = new Date().toISOString();
+          savePlan(plan);
+          return { ok: true, text: '已为计划项 ' + it.id + ' 生成任务卡 ' + t.id + '\n\n' + renderCard(t, readGoal()) + '\n\n→ 用 foreman_spawn_worker(task_id="' + t.id + '") 派活。' };
+        } catch (e) { return { ok: false, text: 'foreman_plan_next 失败: ' + String(e.message || e) }; }
+      },
+    },
+    {
+      name: 'foreman_plan_update',
+      description: '主脑手动修正计划项：item_id 必填；可改 status（pending/in_progress/blocked/done；done 需要 evidence）、note、evidence、title。把项重置为 pending 会清空 taskId 以便重新生成任务卡。worker 不能调用。',
+      parameters: { type: 'object', properties: {
+        item_id: { type: 'string', description: '计划项 id，如 P1' },
+        status: { type: 'string', enum: ['pending', 'in_progress', 'blocked', 'done'], description: '可选' },
+        evidence: { type: 'string' }, note: { type: 'string' }, title: { type: 'string' },
+      }, required: ['item_id'], additionalProperties: false },
+      output: OUTPUT,
+      async execute(args = {}, exec) {
+        try {
+          if (callerIsWorker(exec)) return { ok: false, text: '拒绝：worker 不能修改自我迭代计划' };
+          const plan = readPlan(); if (!plan) return { ok: false, text: '还没有自我迭代计划。' };
+          const it = plan.items.find((x) => x.id === String(args.item_id || ''));
+          if (!it) return { ok: false, text: '计划项不存在: ' + args.item_id };
+          if (args.status != null) {
+            const st = String(args.status);
+            if (!['pending', 'in_progress', 'blocked', 'done'].includes(st)) return { ok: false, text: '未知状态: ' + st };
+            if (st === 'done') {
+              const ev = String(args.evidence != null ? args.evidence : (it.evidence || '')).trim();
+              if (!ev) return { ok: false, text: '把计划项设为 done 需要 evidence（真实数字/证据）' };
+              it.evidence = ev.slice(0, 2000);
+            }
+            if (st === 'pending') { it.taskId = ''; }
+            it.status = st; it.updatedAt = new Date().toISOString();
+            if (st === 'done' && plan.items.every((x) => x.status === 'done')) plan.status = 'done';
+            else if (st !== 'done') plan.status = 'active';
+          }
+          if (args.note !== undefined) it.note = String(args.note);
+          if (args.evidence !== undefined) it.evidence = String(args.evidence).slice(0, 2000);
+          if (args.title !== undefined && String(args.title).trim()) it.title = String(args.title).trim().slice(0, 200);
+          savePlan(plan);
+          return { ok: true, text: '已更新计划项 ' + it.id + '\n' + renderPlan(plan) };
+        } catch (e) { return { ok: false, text: 'foreman_plan_update 失败: ' + String(e.message || e) }; }
+      },
     },
     {
       name: 'foreman_list_peers',

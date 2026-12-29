@@ -12,6 +12,10 @@
 - **foreman_task_update** — 状态流转 + 验收门。accepted 必须带非空 evidence；rejected 必须带 evidence 或 note。非主控调用 reported/blocked 时，若插件已启用且设置允许，会自动唤醒主控验收。
 - **foreman_spawn_worker** — 按当前模式新开一个干净 worker 会话（agents.create, standard preset）并 followup 任务卡 + 总目标；qwen 模式用设置里选定的 workerProvider/workerModel（默认 qwen4-local / kvmem-polystrata-qwen4，设置页或 foreman_worker_set 可改），self 模式用主控当前 `agent.model.current()` 的 provider/model（回退 `agentDefaultModel.currentSelection()`）。自动 workspace.attachSession。插件处于「已停止」时拒绝派活。
 - **foreman_goal_get / foreman_goal_set** — 读取 / 设置「自我迭代总目标」（text / deadline / accept；clear=true 清空），写入 `<root>/goal.json`；总目标会注入任务卡、worker prompt、自动唤醒。
+- **foreman_plan_create** — 把总目标拆成结构化任务计划（DAG）：`items[]` 每项 title/description/accept/dependsOn/inputs/deliverables/budget/stop，id 缺省 P1..Pn；校验重复/缺依赖/环；写 `<root>/plan.json`；enforce（默认 true）+ autoAdvance（默认 true）；已有计划需 replace:true。worker 不能调用。
+- **foreman_plan_get** — 查看计划进度 done/total、各任务项状态/依赖/绑定任务卡/ready/evidence/note/下一可执行项。
+- **foreman_plan_next** — 为第一个 ready 项生成任务卡并绑定（in_progress）；已有进行中/待派发计划任务卡则返回它，不重复建卡。worker 不能调用。
+- **foreman_plan_update** — 主脑手动修正计划项：status（pending/in_progress/blocked/done；done 需 evidence；pending 清 taskId）、note、evidence、title。worker 不能调用。
 - **foreman_worker_set** — 列出或选择执行组模型：传 provider + model（必须是 DSH 已注册的模型）写入 settings.json 的 workerProvider/workerModel 并切到 qwen 模式；list=true 只列可用模型。外部 API Key 由 DSH 的模型配置负责，本插件不保存密钥。
 - **foreman_list_peers** — 内置跨会话通信：列出产线任务里的主脑 / worker session id 与在线状态（最近 20 条）。
 - **foreman_send_message** — 内置跨会话通信：`to` + `content`，给主脑或 worker 投递一条 followup 消息（离线自动 resume）。权限：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。无需第三方 `dsh-agent-message`。
@@ -25,6 +29,7 @@
 - 位置：DSH **设置 → 大肥鱼 · 自我迭代**（slot `settings.section`，id `foreman`，order 35）。
 - 顶部：插件运行状态、**停止插件 / 启用插件**、**自动续写 开/关**、刷新。
 - **🎯 自我迭代总目标**卡片：目标正文 textarea + 期限 + 达成标准；保存 / 清空。
+- **🧭 自我迭代计划（任务拆分）**面板（v0.8.0）：显示 plan id/title、进度 done/total、enforce/autoAdvance、每个任务项（状态符号 ✓/▶/⛔/○ ready、标题、绑定的任务卡 taskId、dependsOn、note）；尚未创建时提示用 foreman_plan_create 建任务拆分 DAG。数据由 `/bigfatfish/api/state` 的 `plan` 字段提供。
 - **🧩 执行组模型（worker）**下拉：列出 DSH 所有已注册 provider / model（`ctx.get('llm').listProviders()` / `listModels()`），选择即保存并切到 qwen 模式；可刷新模型列表。外部 API Key / Base URL 在 DSH 自己的模型 / 供应商设置里配置，插件不保存密钥。
 - 两张模式卡片：主脑 → 指定模型执行组；主脑 → 自我迭代（同模型子代理）。点击切换并持久化。
 - 任务统计 + 任务看板（状态、标题、id、worker、更新时间、回报文件提示、验收 evidence/note 摘要），5 秒自动刷新。
@@ -46,14 +51,14 @@
 
 ## 数据
 
-默认根目录 `~/HarnessWork/foreman`（本机安装覆盖为 `D:/HarnessWork/foreman`）；每个任务 `tasks/<id>.json`、`.md`、`.report.md`，总目标 `goal.json`，运行期设置 `settings.json`。全部本地文件；插件自身不发网络请求（模型调用由 DSH 的 provider 完成）。
+默认根目录 `~/HarnessWork/foreman`（本机安装覆盖为 `D:/HarnessWork/foreman`）；每个任务 `tasks/<id>.json`、`.md`、`.report.md`，总目标 `goal.json`，任务拆分计划 `plan.json`，运行期设置 `settings.json`。全部本地文件；插件自身不发网络请求（模型调用由 DSH 的 provider 完成）。
 
 ## 局限
 
 - 「一任务一干净上下文」目前是流程约定（一任务一卡，只把卡发给执行组），不是硬隔离。
 - worker 活跃时重载/重装本插件可能中止运行中的 worker 会话；请等其结束或回报后再操作。
 - 本地 Qwen token 已计量（扫 session 日志，含缓存读）；省下金额是粗估（均价，不分输入/输出/缓存价差）。
-- 总目标只负责「定下来 + 注入 + 提醒」；不会自动生成任务卡或自动验收（那仍由主脑 Agent 做）。
+- 总目标只负责「定下来 + 注入 + 提醒」；自动推进由 v0.8.0 的 plan.json 任务拆分 DAG 驱动：accepted 自动标 done 并生成下一张 ready 卡；rejected 重置、blocked 标记、全部 done 自动完成计划。计划内容与验收 evidence 仍由主脑给出，插件执行结构门禁与状态机（不是无中生有地自己决定目标/验收）。worker 不能建卡/拆计划/验收/退回；只有主脑能 accepted/rejected；默认同一时间只允许一个活跃 worker（config.singleWorker，force 可并行）。
 - 外部 API 模型必须先由 DSH 配置 provider / API Key；模型目录枚举失败的 provider 会在下拉旁提示，且不能用它当 worker。
 - 内置跨会话通信只覆盖「大肥鱼产线的主脑 ↔ 其 worker」；不是 `dsh-agent-message` 的全功能替代（不含任意会话发现、steer/inject、投递回执、原生消息卡片）；需要这些时仍可另装 `dsh-agent-message`，两者可共存。
 

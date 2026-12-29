@@ -18,6 +18,14 @@
 - **🎯 自我迭代总目标**
   - 设置页顶部「自我迭代总目标」卡片：目标正文 + 可选期限 + 可选达成标准，保存到 `<root>/goal.json`；也可用工具 `foreman_goal_get` / `foreman_goal_set`（`clear:true` 清空）。
   - 总目标会自动写进**每张任务卡**、**每个 worker 的 prompt** 和 **自动唤醒主控的提示**：大肥鱼、worker 都围绕同一个目标对齐；任务验收后主控也被提醒对照总目标决定下一张卡。
+- **🧭 自我迭代计划：结构化任务拆分 + 硬门禁 + 自动推进（v0.8.0）**
+  - `foreman_plan_create`：把总目标拆成**任务拆分 DAG**（`plan.json`）：每项有 id / title / description / accept / dependsOn / inputs / deliverables / budget / stop；最多 50 项；自动校验重复 id、缺依赖、依赖环。
+  - `foreman_plan_get`：查看进度 done/total、每项状态（pending / in_progress / done / blocked）、依赖、绑定任务卡、ready 标记、evidence/note、下一可执行项。
+  - `foreman_plan_next`：为第一个 ready 项生成任务卡并绑定（已有进行中/待派发卡则直接返回，不重复建卡）。
+  - `foreman_plan_update`：主脑手动重置 pending（清 taskId，可重做）/ blocked / done（done 需 evidence）/ note / title。
+  - **硬门禁是代码级的，不靠提示词**：计划 `enforce=true` 时 `foreman_spawn_worker` 会拒绝任何未关联本计划 ready 项（或依赖未完成 / blocked / 已绑定别的卡）的任务卡；worker 不能建任务卡、不能建/改/推进计划、不能验收或退回；只有主脑能 `accepted/rejected`；同一时间默认只允许一个活跃 worker（`config.singleWorker`，`force` 可并行）。
+  - **自动推进（代码级）**：任务卡 `accepted` 后自动把计划项标 `done`，并在 `autoAdvance=true` 时自动生成下一张 ready 任务卡（通知主脑去 spawn）；`rejected` 把项重置 `pending` 并清 taskId；`blocked` 把项标 `blocked`；全部 done 自动把 plan 标 `done`。
+  - 设置页新增「🧭 自我迭代计划（任务拆分）」面板：进度条数字、enforce/autoAdvance、每项状态符号（✓ / ▶ / ⛔ / ○ ready）、依赖、绑定任务卡、note。
 - **启用 / 停止插件**
   - 设置页一键「停止插件 / 启用插件」，写入 `<root>/settings.json` 的 `enabled`。
   - 停止后：自动续写停止、`reported` / `blocked` 自动唤醒停止、`foreman_spawn_worker` 拒绝派活；任务看板仍可查看，可随时重新启用。
@@ -29,7 +37,7 @@
   - DSH **设置 → 大肥鱼 · 自我迭代**。
   - 插件状态与启用/停止、自动续写开关、两张模式卡片、任务统计、任务看板（每 5 秒自动刷新）。
 - **📜 产品迭代列表（v0.7.0）**
-  - 设置页底部「产品迭代列表」：**默认只显示最新 5 条**；点「查看完整名单（17 条）」展开全部版本，再点收起。
+  - 设置页底部「产品迭代列表」：**默认只显示最新 5 条**；点「查看完整名单（18 条）」展开全部版本，再点收起。
   - 每条包含版本号 / 日期 / 标题 / 迭代点 / commit；数据在 `changelog.json`（人读版 `CHANGELOG.md`）。每个新版本都会往这里追加。
 - **💬 内置跨会话通信（v0.7.0，无需第三方 `dsh-agent-message`）**
   - `foreman_list_peers`：列出大肥鱼产线里的主脑与 worker 会话（完整 session id、在线状态）。
@@ -37,7 +45,7 @@
   - worker 完成任务的回报主路径是 `foreman_task_update(status="reported", evidence=...)`，插件会自动唤醒主控来验收——不依赖外部消息插件；需要中途给主脑发一句话时用内置 `foreman_send_message`。
   - 有 `dsh-agent-message` 的机器上两者可共存；没有也能完整跑通「派活 → 干活 → 回报 → 自动唤醒」。
 - **任务卡 + 验收门**
-  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_worker_set`、`foreman_list_peers`、`foreman_send_message`、`foreman_mode`、`foreman_cost`。
+  - 工具：`foreman_task_create`、`foreman_task_list`、`foreman_task_get`、`foreman_task_update`、`foreman_spawn_worker`、`foreman_attach_workspace`、`foreman_archive_worker`、`foreman_goal_get`、`foreman_goal_set`、`foreman_plan_create`、`foreman_plan_get`、`foreman_plan_next`、`foreman_plan_update`、`foreman_worker_set`、`foreman_list_peers`、`foreman_send_message`、`foreman_mode`、`foreman_cost`。
   - `accepted` 必须带非空 `evidence`；`rejected` 必须带 `evidence` 或 `note`。
   - 工具名保留 `foreman_` 前缀属于兼容 API；产品名与包名是 BigFatFish Self-Iterate。
 - **成本表**：`foreman_cost` 汇总云端用量与本地千问 token，并粗估节省金额。
@@ -97,9 +105,9 @@
 - **worker 活跃时不要重载 / 重装本插件**：会 dispose 插件实例，运行中的 worker 会话可能被中止（`aborted/disposed`）；等 worker 结束或回报后再重载、升级。
 - 「一任务一卡、只把卡发给执行组」的上下文隔离是流程约定，不是硬隔离。
 - 自动续写只覆盖 `qwen` 模式（指定模型 worker）的插件 worker 会话的 `max-tokens` 结束；其他错误 / 中止、主脑会话、`self` 子代理不会自动续。
-- 总目标目前是「持久化 + 注入任务卡 / worker prompt / 自动唤醒」；建卡与验收仍由主脑 Agent 发起，插件不会自己凭空生成任务。外部 API 模型必须先由 DSH 配置好 provider / 密钥，插件只做选择与调度。
+- 总目标本身负责「持久化 + 注入 + 提醒」；真正的自动推进由 v0.8.0 的结构化计划驱动（`foreman_plan_create` → `foreman_plan_next` → 任务 accepted 自动生成下一项）。第一版计划仍由主脑拆分，插件不会凭空决定目标内容或验收标准；验收判断仍需主脑给出 evidence（插件只做结构门禁与状态机）。外部 API 模型必须先由 DSH 配置 provider / 密钥，插件只做选择与调度。
 - 本地千问 token 计量扫描 `~/.dsh/sessions` 的 assistant usage（含缓存读）；节省金额是粗估（不分输入/输出/缓存价差）。
-- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker；v0.7.0 产品迭代列表（最新 5 条 + 完整名单）、B站署名、内置跨会话通信。完整列表见 [CHANGELOG.md](CHANGELOG.md)。
+- 版本记录：v0.3.0 两种模式 + 设置页看板；v0.4.0 大肥鱼品牌 + 启用/停止 + 内建千问自动续写；v0.5.0 仓库公开、包名/界面/文档统一为 `@lilipublic/bigfatfish-self-iterate`、MIT License；v0.6.0 自我迭代总目标 + 可选执行模型（GPT / DeepSeek / 千问等 DSH 已配置模型）+ 自动续写覆盖全部指定模型 worker；v0.7.0 产品迭代列表（最新 5 条 + 完整名单）、B站署名、内置跨会话通信；v0.8.0 自我迭代计划：结构化任务拆分 DAG / 硬门禁 / 自动推进 + 计划看板。完整列表见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 

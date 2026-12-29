@@ -167,6 +167,8 @@ window.__ModuleLoader__.load({
       }
       const changelog = Array.isArray(state.changelog) ? state.changelog : [];
       const updateList = showAllUpdates ? changelog : changelog.slice(0, 5);
+      const plan = state.plan || null;
+      const planItems = plan && Array.isArray(plan.items) ? plan.items : [];
       return h('div', { style: ui.wrap },
         h('div', { style: ui.head },
           h('div', { style: ui.title }, '大肥鱼 · 自我迭代'),
@@ -212,6 +214,26 @@ window.__ModuleLoader__.load({
             h('button', { style: ui.btn, onClick: () => postGoal({ clear: true }), disabled: busy }, '清空目标'),
             goalMsg ? h('span', { style: ui.ok }, goalMsg) : null
           )
+        ),
+        h('div', { style: ui.panel },
+          h('div', { style: ui.panelHead },
+            h('div', { style: ui.panelTitle }, '🧭 自我迭代计划（任务拆分）'),
+            plan
+              ? h('span', { style: ui.muted }, '进度 ' + plan.progress.done + '/' + plan.progress.total + ' · ' + (plan.enforce ? '强制执行' : '仅建议') + ' · ' + (plan.autoAdvance ? '自动推进下一项' : '手动推进'))
+              : h('span', { style: ui.muted }, '尚未创建')
+          ),
+          plan
+            ? h('div', { style: { ...ui.muted, marginBottom: 8 } }, '计划 ' + plan.id + (plan.title ? ' · ' + plan.title : '') + ' · enforce：spawn 只允许关联 ready 计划项；autoAdvance：accept 后自动完成当前项并生成下一张任务卡。')
+            : h('div', { style: ui.muted }, '主脑还没有把总目标拆成计划。用 foreman_plan_create 建任务拆分 DAG（依赖 / 验收 / 自动推进）。'),
+          planItems.length ? h('div', null, planItems.map((it) => h('div', { key: it.id, style: { padding: '6px 0', borderBottom: '1px solid var(--dsw-alias-border, rgba(128,128,128,.14))' } },
+              h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+                h('span', { style: { fontWeight: 650 } }, (it.status === 'done' ? '✓ ' : it.status === 'in_progress' ? '▶ ' : it.status === 'blocked' ? '⛔ ' : (it.ready ? '○ ready ' : '○ ')) + it.id),
+                h('span', { style: { fontSize: 12.5 } }, it.title),
+                it.taskId ? h('span', { style: ui.small }, 'task ' + it.taskId) : null,
+                (it.dependsOn && it.dependsOn.length) ? h('span', { style: ui.small }, 'depends ' + it.dependsOn.join(',')) : null
+              ),
+              it.note ? h('div', { style: { ...ui.small, marginTop: 2, whiteSpace: 'pre-wrap' } }, it.note) : null
+            ))) : null
         ),
         h('div', { style: ui.panel },
           h('div', { style: ui.panelHead },
