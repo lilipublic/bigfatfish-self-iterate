@@ -6,6 +6,13 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.3 · 2026-12-30 — 消息合并（发件箱积压自动合并成一条）+ 设置页开关
+- 新增「消息合并」发件箱：主脑/worker 正忙时，自动唤醒（`foreman_task_update` 的 reported/blocked）与 `foreman_send_message` 先进发件箱；等目标空闲后合并成一条 followup 送达（只占 1 个回合），不再一条消息一个回合堆几十条
+- 合并规则：≥ `wakeupMergeThreshold`（默认 2）条等待即合并；单条先等 `wakeupMergeWindowMs`（默认 800ms）窗口；同一任务+状态的重复唤醒按 key 去重并计数；合并正文上限 7000 字，超出截断并提示
+- 设置页新增「消息合并：开/关」按钮与阈值输入（1-20）；`settings.json` 字段 `wakeupMerge` / `wakeupMergeThreshold` / `wakeupMergeWindowMs`；关闭后回退旧行为（逐条直接 followup）
+- 测试 `test/coalesce.mjs`：忙时 3 条→1 条合并、重复唤醒去重计数、单条窗口后单发、阈值内立即合并、关闭合并逐条发送、`foreman_send_message` 也走合并 — ALL PASS
+- 需要重载/重启 DSH 后生效（插件在 index.js 加载时注册）
+
 ## v0.9.2 · 2026-12-29 — 评审模型空输出容错（推理预算耗尽 / 空文本时自动重试与回退）
 - 独立评审看到的空输出（raw 为空）会记录 `finishKind` 与 `reasoningChars` 诊断；评审 `maxTokens` 从 4096 提到 8192
 - 若首轮空输出且 finish 非 stop（推理把输出预算吃光）：自动去掉 `reasoningEffort` 重试一次

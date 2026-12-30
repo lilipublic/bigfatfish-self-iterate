@@ -189,9 +189,24 @@ window.__ModuleLoader__.load({
             style: ui.btn,
             onClick: () => patchSettings({ autoContinue: !state.autoContinue }), disabled: busy,
           }, '自动续写：' + (state.autoContinue ? '开' : '关')),
+          h('button', {
+            style: ui.btn,
+            onClick: () => patchSettings({ wakeupMerge: !state.wakeupMerge }), disabled: busy,
+          }, '消息合并：' + (state.wakeupMerge ? '开' : '关')),
+          h('input', {
+            type: 'number', min: 1, max: 20, key: 'wmt-' + state.wakeupMergeThreshold, defaultValue: state.wakeupMergeThreshold,
+            title: '积压多少条消息就自动合并成一条（1-20，默认 2）', disabled: busy || !state.wakeupMerge,
+            style: { width: 52, padding: '3px 6px', borderRadius: 7, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit' },
+            onBlur: (e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 20 && n !== state.wakeupMergeThreshold) patchSettings({ wakeupMergeThreshold: n }); },
+          }),
           h('span', { style: ui.muted }, state.enabled
             ? ('插件已启用' + (state.mode === 'qwen' && state.autoContinue ? '；worker 输出到上限会自动续写（≤' + state.maxContinuations + ' 次）' : '；当前不会自动续写'))
             : '插件已停止：自动续写与自动唤醒已暂停，派活被拒绝')
+        ),
+        h('div', { style: { ...ui.muted, marginBottom: 10 } },
+          state.wakeupMerge
+            ? ('消息合并：开 —— 主脑正忙时积压的自动唤醒 / 跨会话消息，≥' + state.wakeupMergeThreshold + ' 条（或 ' + state.wakeupMergeWindowMs + 'ms 窗口内多条）会自动合并成 1 条，在主脑空闲后一次送达（只占 1 个回合）。')
+            : '消息合并：关 —— 每条自动唤醒 / 跨会话消息各自 followup（旧行为，容易堆很多回合）。'
         ),
         err ? h('div', { style: ui.err }, err) : null,
         h('div', { style: ui.panel },

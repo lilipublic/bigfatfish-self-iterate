@@ -7,6 +7,18 @@
   },
   "entries": [
     {
+      "version": "0.9.3",
+      "date": "2026-12-30",
+      "title": "消息合并（发件箱积压自动合并成一条）+ 设置页开关",
+      "items": [
+        "新增「消息合并」发件箱：主脑/worker 正忙时，自动唤醒（foreman_task_update 的 reported/blocked）与 foreman_send_message 先进发件箱；等目标空闲后合并成一条 followup 送达（只占 1 个回合），不再一条消息一个回合堆几十条",
+        "合并规则：≥ wakeupMergeThreshold（默认 2）条等待即合并；单条先等 wakeupMergeWindowMs（默认 800ms）窗口；同一任务+状态的重复唤醒按 key 去重并计数；合并正文上限 7000 字，超出截断并提示",
+        "设置页新增「消息合并：开/关」按钮与阈值输入（1-20）；settings.json 字段 wakeupMerge / wakeupMergeThreshold / wakeupMergeWindowMs；关闭后回退旧行为（逐条直接 followup）",
+        "测试 test/coalesce.mjs：忙时 3 条→1 条合并、重复唤醒去重计数、单条窗口后单发、阈值内立即合并、关闭合并逐条发送、foreman_send_message 也走合并 — ALL PASS",
+        "需要重载/重启 DSH 后生效（插件在 index.js 加载时注册）"
+      ]
+    },
+    {
       "version": "0.9.2",
       "date": "2026-12-29",
       "title": "评审模型空输出容错（推理预算耗尽/空文本时自动重试与回退）",
@@ -115,84 +127,108 @@
       "date": "2026-12-29",
       "commit": "20e9687",
       "title": "foreman_stop_worker",
-      "items": ["中止 runaway / 空转 worker 的当前 turn（agent.cancel kind=user），带归属校验"]
+      "items": [
+        "中止 runaway / 空转 worker 的当前 turn（agent.cancel kind=user），带归属校验"
+      ]
     },
     {
       "version": "0.2.1",
       "date": "2026-12-29",
       "commit": "8f0cb36",
       "title": "foreman_nudge_worker",
-      "items": ["给已有 worker 补发消息（followup）：max-tokens 截断恢复 / 纠偏 / 提醒回报，带归属校验"]
+      "items": [
+        "给已有 worker 补发消息（followup）：max-tokens 截断恢复 / 纠偏 / 提醒回报，带归属校验"
+      ]
     },
     {
       "version": "0.2.0",
       "date": "2026-12-28",
       "commit": "73ef478",
       "title": "自动唤醒主控",
-      "items": ["foreman_task_update 把任务设为 reported / blocked 时，自动 agent.followup(lead) 叫主脑来验收"]
+      "items": [
+        "foreman_task_update 把任务设为 reported / blocked 时，自动 agent.followup(lead) 叫主脑来验收"
+      ]
     },
     {
       "version": "0.1.8",
       "date": "2026-12-28",
       "commit": "19c7a2f",
       "title": "foreman_archive_worker",
-      "items": ["归档用完的 worker 会话（从 DSH 会话列表隐藏，可 undo），不归档用户自己在用的会话"]
+      "items": [
+        "归档用完的 worker 会话（从 DSH 会话列表隐藏，可 undo），不归档用户自己在用的会话"
+      ]
     },
     {
       "version": "0.1.7",
       "date": "2026-12-28",
       "commit": "abe8ff2",
       "title": "root agents 修复",
-      "items": ["用 rootCtx.get('agents') 取 root 绑定的 agents 服务，避开 Cordis inject 守卫"]
+      "items": [
+        "用 rootCtx.get('agents') 取 root 绑定的 agents 服务，避开 Cordis inject 守卫"
+      ]
     },
     {
       "version": "0.1.6",
       "date": "2026-12-28",
       "commit": "73c7d96",
       "title": "worker 归属 root",
-      "items": ["spawned worker 改用 root agents 创建（root-owned），避免归属插件 fiber"]
+      "items": [
+        "spawned worker 改用 root agents 创建（root-owned），避免归属插件 fiber"
+      ]
     },
     {
       "version": "0.1.5",
       "date": "2026-12-28",
       "commit": "1d6cf01",
       "title": "防递归 spawn + 回传主路径",
-      "items": ["worker 不能再 spawn worker；dispatched 状态防重复派活；回传主路径改为 foreman_task_update(reported)"]
+      "items": [
+        "worker 不能再 spawn worker；dispatched 状态防重复派活；回传主路径改为 foreman_task_update(reported)"
+      ]
     },
     {
       "version": "0.1.4",
       "date": "2026-12-28",
       "commit": "31cc375",
       "title": "工作区匹配修复",
-      "items": ["DSH 重启后 workspace 记录无 path 时，按 title / lead session 匹配工作区"]
+      "items": [
+        "DSH 重启后 workspace 记录无 path 时，按 title / lead session 匹配工作区"
+      ]
     },
     {
       "version": "0.1.3",
       "date": "2026-12-28",
       "commit": "604cf92",
       "title": "主控通知",
-      "items": ["spawn prompt 写入主控 session id 与回报要求；meta.parentSession 记录主控"]
+      "items": [
+        "spawn prompt 写入主控 session id 与回报要求；meta.parentSession 记录主控"
+      ]
     },
     {
       "version": "0.1.2",
       "date": "2026-12-28",
       "commit": "cace1ab",
       "title": "worker 挂到工作区列表",
-      "items": ["新增 foreman_spawn_worker / foreman_attach_workspace，自动把 worker 挂进 DSH 工作区列表"]
+      "items": [
+        "新增 foreman_spawn_worker / foreman_attach_workspace，自动把 worker 挂进 DSH 工作区列表"
+      ]
     },
     {
       "version": "0.1.1",
       "date": "2026-12-28",
       "commit": "667fb87",
       "title": "成本表增强",
-      "items": ["foreman_cost 增加本地 Qwen token 计量（session usage）与粗估节省金额"]
+      "items": [
+        "foreman_cost 增加本地 Qwen token 计量（session usage）与粗估节省金额"
+      ]
     },
     {
       "version": "0.1.0",
       "date": "2026-12-28",
       "commit": "6e994bc",
       "title": "初始版本",
-      "items": ["任务卡 + 验收门 + 成本表 + 本地 worker 编排"]
+      "items": [
+        "任务卡 + 验收门 + 成本表 + 本地 worker 编排"
+      ]
     }
   ]
 }

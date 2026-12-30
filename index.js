@@ -445,7 +445,14 @@ export function apply(ctx, config = {}) {
       ? j.continuePrompt : (typeof cfg.continuePrompt === 'string' && cfg.continuePrompt.trim() ? cfg.continuePrompt : DEFAULT_CONTINUE_PROMPT);
     const wp = (j.workerProvider != null && String(j.workerProvider).trim()) ? String(j.workerProvider).trim() : String(cfg.workerProvider || 'qwen4-local');
     const wm = (j.workerModel != null && String(j.workerModel).trim()) ? String(j.workerModel).trim() : String(cfg.workerModel || 'kvmem-polystrata-qwen4');
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm };
+    // v0.9.3: wakeup / inter-session message coalescing. When the target session is busy, queued
+    // messages are merged into ONE followup (one new turn) instead of piling up N turns.
+    const wakeupMerge = (j.wakeupMerge != null ? j.wakeupMerge !== false : (cfg.wakeupMerge !== false));
+    const wt = Number(j.wakeupMergeThreshold != null ? j.wakeupMergeThreshold : (cfg.wakeupMergeThreshold != null ? cfg.wakeupMergeThreshold : 2));
+    const wakeupMergeThreshold = Number.isInteger(wt) && wt >= 1 && wt <= 20 ? wt : 2;
+    const ww = Number(j.wakeupMergeWindowMs != null ? j.wakeupMergeWindowMs : (cfg.wakeupMergeWindowMs != null ? cfg.wakeupMergeWindowMs : 800));
+    const wakeupMergeWindowMs = Number.isFinite(ww) && ww >= 0 && ww <= 30000 ? Math.floor(ww) : 800;
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -470,6 +477,17 @@ export function apply(ctx, config = {}) {
       if (!wp || !wm) throw new Error('workerProvider 与 workerModel 必须同时给出且非空');
       if (wp.length > 200 || wm.length > 200) throw new Error('workerProvider / workerModel 过长');
       j.workerProvider = wp; j.workerModel = wm;
+    }
+    if (p.wakeupMerge != null) j.wakeupMerge = !!p.wakeupMerge;
+    if (p.wakeupMergeThreshold != null) {
+      const n = Number(p.wakeupMergeThreshold);
+      if (!Number.isInteger(n) || n < 1 || n > 20) throw new Error('wakeupMergeThreshold 必须是 1-20 的整数');
+      j.wakeupMergeThreshold = n;
+    }
+    if (p.wakeupMergeWindowMs != null) {
+      const n = Number(p.wakeupMergeWindowMs);
+      if (!Number.isFinite(n) || n < 0 || n > 30000) throw new Error('wakeupMergeWindowMs 必须是 0-30000 的整数');
+      j.wakeupMergeWindowMs = Math.floor(n);
     }
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
@@ -509,6 +527,9 @@ export function apply(ctx, config = {}) {
     return {
       ok: true, mode: settings.mode, enabled: settings.enabled, autoContinue: settings.autoContinue,
       maxContinuations: settings.maxContinuations,
+      wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
+      outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
+      lastOutboxStats,
       modes: [
         { id: 'qwen', label: modeLabel('qwen') },
         { id: 'self', label: modeLabel('self') },
@@ -570,13 +591,103 @@ export function apply(ctx, config = {}) {
     if (ag.agent && typeof ag.agent.followup === 'function') return ag.agent;
     return null;
   }
-  async function deliverToSession(sid, text) {
+  async function deliverDirect(sid, text) {
     const r = await resolveAgent(sid);
     if (r.error) return { ok: false, text: r.error };
     const target = agentTarget(r.ag);
     if (!target) return { ok: false, text: '目标会话没有 followup 接口（keys=' + Object.keys(r.ag || {}).join(',') + '）' };
     target.followup({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' }, id: crypto.randomUUID() });
     return { ok: true, text: '' };
+  }
+
+  // --- v0.9.3 outbound coalescing: merge piled-up inter-session messages into ONE turn ---
+  // Auto-wakeups (task reported/blocked) and foreman_send_message both go through this outbox.
+  // While the target session is busy (agent.whenIdle pending), new messages keep accumulating in
+  // the queue instead of each becoming its own queued turn. At the target's next idle point the
+  // whole batch is delivered as a single merged message. A single message is sent after a short
+  // settle window (default 800 ms); as soon as >= threshold (default 2) messages are waiting, the
+  // batch is merged and sent immediately at the idle point. Messages with the same key (e.g. the
+  // same task + status re-reported) are de-duplicated and counted.
+  const outbox = new Map(); // sid -> { items: [{ key, text, at, count }], running }
+  let lastOutboxStats = null;
+  const OUTBOX_MAX_CHARS = 7000;
+  const OUTBOX_MAX_IDLE_WAIT_MS = 10 * 60 * 1000;
+  const outboxWait = (ms) => new Promise((res) => { const t = setTimeout(res, Math.max(0, ms)); if (t.unref) t.unref(); });
+  function coalesceOpts() {
+    const s = readSettings();
+    return { enabled: s.wakeupMerge, threshold: s.wakeupMergeThreshold, windowMs: s.wakeupMergeWindowMs };
+  }
+  function mergeOutbox(items) {
+    if (items.length === 1 && items[0].count === 1) return { text: items[0].text, merged: false };
+    let out = '【大肥鱼消息合并】目标会话忙期间共积压 ' + items.length + ' 条消息，已自动合并成这一条（原本会各自占用一次会话回合）。\n';
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      let body = String(it.text || '');
+      const tag = '\n--- [' + (i + 1) + '/' + items.length + ']' + (it.count > 1 ? '（相同消息重复 ' + it.count + ' 次，已去重）' : '') + ' ---\n';
+      if (out.length + tag.length + body.length > OUTBOX_MAX_CHARS) {
+        const room = OUTBOX_MAX_CHARS - out.length - tag.length;
+        if (room < 160) { out += '\n…（还有 ' + (items.length - i) + ' 条因长度上限未列出）'; break; }
+        body = body.slice(0, room) + '\n…（截断）';
+      }
+      out += tag + body;
+      if (out.length >= OUTBOX_MAX_CHARS) {
+        if (i + 1 < items.length) out += '\n…（还有 ' + (items.length - i - 1) + ' 条因长度上限未列出）';
+        break;
+      }
+    }
+    return { text: out, merged: true };
+  }
+  function enqueueOutbox(sid, text, key) {
+    const s = readSettings();
+    if (!s.enabled) return { ok: false, text: '插件当前为「已停止」状态' };
+    if (!sid) return { ok: false, text: '缺少目标 session id' };
+    let box = outbox.get(sid);
+    if (!box) { box = { items: [], running: false }; outbox.set(sid, box); }
+    const k = key || ('msg:' + crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, 12));
+    const hit = box.items.find((x) => x.key === k);
+    if (hit) { hit.count += 1; hit.text = String(text); hit.at = Date.now(); }
+    else box.items.push({ key: k, text: String(text), at: Date.now(), count: 1 });
+    if (!box.running) startOutboxFlush(sid, box);
+    return { ok: true, text: '', queued: true, pending: box.items.length };
+  }
+  function startOutboxFlush(sid, box) {
+    box.running = true;
+    const opts = coalesceOpts();
+    (async () => {
+      try {
+        // 1) wait until the target is idle (busy => keep accumulating; hard cap 10 min as a safety net)
+        let target = null;
+        try { const r = await resolveAgent(sid); target = r.error ? null : agentTarget(r.ag); } catch {}
+        if (target && typeof target.whenIdle === 'function') {
+          try { await Promise.race([Promise.resolve().then(() => target.whenIdle()), outboxWait(OUTBOX_MAX_IDLE_WAIT_MS)]); } catch {}
+        }
+        // 2) a single waiting message gets a short settle window so a burst can join it; at >= threshold flush now
+        while (box.items.length > 0 && box.items.length < opts.threshold) {
+          const remain = opts.windowMs - (Date.now() - box.items[0].at);
+          if (remain <= 0) break;
+          await outboxWait(Math.min(remain, 100));
+        }
+        const items = box.items.splice(0, box.items.length);
+        if (items.length) {
+          const m = mergeOutbox(items);
+          const dr = await deliverDirect(sid, m.text);
+          lastOutboxStats = { sid, at: new Date().toISOString(), items: items.length, merged: m.merged, delivered: !!dr.ok, error: dr.ok ? '' : String(dr.text || '') };
+          try { ctx.logger?.info?.('bigfatfish outbox: ' + items.length + ' message(s) -> ' + (m.merged ? '1 merged followup' : '1 followup') + ' to ' + sid + (dr.ok ? '' : ' FAILED: ' + dr.text)); } catch {}
+        }
+      } catch (e) {
+        try { ctx.logger?.warn?.('bigfatfish outbox flush failed: ' + String(e?.message || e)); } catch {}
+      } finally {
+        box.running = false;
+        if (box.items.length) startOutboxFlush(sid, box);
+        else if (outbox.get(sid) === box) outbox.delete(sid);
+      }
+    })();
+  }
+  async function deliverToSession(sid, text, key) {
+    const s = readSettings();
+    if (!s.enabled) return { ok: false, text: '插件当前为「已停止」状态' };
+    if (!s.wakeupMerge) return deliverDirect(sid, text);
+    return enqueueOutbox(sid, text, key);
   }
   function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }
   function readAllTasks() {
@@ -864,7 +975,9 @@ export function apply(ctx, config = {}) {
                 const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
                 const gw = readGoal();
                 const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
-                lead.followup({ role: 'user', content: [{ type: 'text', text: '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + reviewNote + planNote }], source: { kind: 'user' }, id: crypto.randomUUID() });
+                const wakeText = '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + reviewNote + planNote;
+                // v0.9.3: go through the outbox -> merged with other waiting messages into ONE followup/turn
+                void deliverToSession(t.leadSessionId, wakeText, 'wake:' + t.id + ':' + t.status).catch(() => {});
               }
             }
           } catch {}
@@ -1292,7 +1405,7 @@ export function apply(ctx, config = {}) {
     },
     {
       name: 'foreman_send_message',
-      description: '内置跨会话发消息（无需另装 dsh-agent-message）：给指定 session id 投递一条消息（followup 新 turn；目标不在内存时自动 resume 后投递）。安全范围：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。先可用 foreman_list_peers 查看可联系的会话。',
+      description: '内置跨会话发消息（无需另装 dsh-agent-message）：给指定 session id 投递一条消息（followup 新 turn；目标不在内存时自动 resume 后投递）。目标正忙或短时间多条消息会经发件箱合并成一条（默认 ≥2 条 / 800ms 窗口），在目标空闲后一次送达，避免堆出 N 个回合浪费 token。安全范围：worker 只能发给自己的主脑，主脑只能发给自己任务卡上的 worker。先可用 foreman_list_peers 查看可联系的会话。',
       parameters: { type: 'object', properties: {
         to: { type: 'string', description: '目标会话完整 session id（session-...）' },
         content: { type: 'string', description: '消息正文（≤8000 字）' },
@@ -1319,7 +1432,7 @@ export function apply(ctx, config = {}) {
           if (!role) return { ok: false, text: '拒绝：只能在自己的主脑 ↔ worker 之间发消息（caller=' + callerId + ', to=' + to + '）。用 foreman_list_peers 查看可联系的会话。' };
           const d = await deliverToSession(to, prefix + content);
           if (!d.ok) return { ok: false, text: 'foreman_send_message 投递失败: ' + d.text };
-          return { ok: true, text: '已把消息投递给 ' + to + '（' + (role === 'worker' ? '主脑' : 'worker') + '，followup 新 turn；任务卡 ' + cardId + '）。' };
+          return { ok: true, text: '已把消息交给 ' + to + '（' + (role === 'worker' ? '主脑' : 'worker') + '；任务卡 ' + cardId + '）。' + (d.queued ? '目标正忙或合并窗口内：已进入发件箱（当前 ' + d.pending + ' 条等待），空闲后会合并成一条 followup 送达。' : '已 followup 新 turn。') };
         } catch (e) { return { ok: false, text: 'foreman_send_message 失败: ' + String(e.message || e) }; }
       },
     },

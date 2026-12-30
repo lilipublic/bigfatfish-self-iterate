@@ -8,6 +8,11 @@
 
 ## 功能
 
+- **📬 消息合并（v0.9.3）**
+  - 自动唤醒（任务 reported/blocked）与 `foreman_send_message` 统一走发件箱：目标会话正忙时消息不断积压，等它空闲后**合并成一条 followup 送达**（只占 1 个回合），不再 N 条消息 → N 个空回合浪费 token。
+  - 默认 ≥2 条即合并；单条等 800ms 窗口；同一任务+状态重复唤醒按 key 去重计数；正文上限 7000 字（超出截断）。
+  - 设置页「消息合并：开/关」+ 阈值（1-20）；`settings.json` 可调 `wakeupMerge` / `wakeupMergeThreshold` / `wakeupMergeWindowMs`。关掉恢复旧行为。
+
 - **两种执行组模式（worker 模型可自己选）**
   - `qwen`（默认，设置页里叫「主脑 → 指定模型执行组」）：主脑指挥**你选定的 worker 模型**。默认 `qwen4-local` / `kvmem-polystrata-qwen4`（本机 8083 的 Qwen4），也可以在设置页的下拉里选 GPT、DeepSeek 大肥鱼、通义千问等**任意 DSH 已配置的 provider / model**。
   - `self`（主脑 → 自我迭代 / 同模型子代理）：主脑用当前会话同一个 provider / model 派生 fresh 子代理，不需要额外 worker 模型。
