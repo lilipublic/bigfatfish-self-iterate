@@ -8,6 +8,11 @@
 
 ## 功能
 
+- **🔄 自动续轮看门狗（v0.9.4）**
+  - 只在流水线真的停住时自动唤醒主脑继续下一轮：**计划全部完成但总目标没完成**、**任务卡 created 还没派活**、**任务 reported 还没验收**、**ready 计划项还没有任务卡**。
+  - 护栏：同一状态只提醒 1 次；默认每 15s 检查、20s 宽限；每个总目标最多 200 次；总目标期限已过不提醒；goal 更新后重置；状态写 `<root>/loop-state.json`。
+  - 设置页「自动续轮：开/关」；`settings.json` 可调 `autoLoop` / `autoLoopIntervalMs` / `autoLoopGraceMs` / `autoLoopMaxContinues`。只提醒主脑，不自动建计划/派活。
+
 - **📬 消息合并（v0.9.3）**
   - 自动唤醒（任务 reported/blocked）与 `foreman_send_message` 统一走发件箱：目标会话正忙时消息不断积压，等它空闲后**合并成一条 followup 送达**（只占 1 个回合），不再 N 条消息 → N 个空回合浪费 token。
   - 默认 ≥2 条即合并；单条等 800ms 窗口；同一任务+状态重复唤醒按 key 去重计数；正文上限 7000 字（超出截断）。

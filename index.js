@@ -452,7 +452,17 @@ export function apply(ctx, config = {}) {
     const wakeupMergeThreshold = Number.isInteger(wt) && wt >= 1 && wt <= 20 ? wt : 2;
     const ww = Number(j.wakeupMergeWindowMs != null ? j.wakeupMergeWindowMs : (cfg.wakeupMergeWindowMs != null ? cfg.wakeupMergeWindowMs : 800));
     const wakeupMergeWindowMs = Number.isFinite(ww) && ww >= 0 && ww <= 30000 ? Math.floor(ww) : 800;
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs };
+    // v0.9.4: auto-loop / stall driver (inspired by opencode-persistent-mode monitor + ralph-loop state file):
+    // if the pipeline stalls (plan done, task card created but not dispatched, task reported but not reviewed)
+    // wake the lead automatically after a grace period. One nudge per state key; capped per goal.
+    const autoLoop = (j.autoLoop != null ? j.autoLoop !== false : (cfg.autoLoop !== false));
+    const ali = Number(j.autoLoopIntervalMs != null ? j.autoLoopIntervalMs : (cfg.autoLoopIntervalMs != null ? cfg.autoLoopIntervalMs : 15000));
+    const autoLoopIntervalMs = Number.isFinite(ali) && ali >= 100 && ali <= 3600000 ? Math.floor(ali) : 15000;
+    const alg = Number(j.autoLoopGraceMs != null ? j.autoLoopGraceMs : (cfg.autoLoopGraceMs != null ? cfg.autoLoopGraceMs : 20000));
+    const autoLoopGraceMs = Number.isFinite(alg) && alg >= 0 && alg <= 600000 ? Math.floor(alg) : 20000;
+    const alm = Number(j.autoLoopMaxContinues != null ? j.autoLoopMaxContinues : (cfg.autoLoopMaxContinues != null ? cfg.autoLoopMaxContinues : 200));
+    const autoLoopMaxContinues = Number.isInteger(alm) && alm >= 1 && alm <= 2000 ? alm : 200;
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -488,6 +498,22 @@ export function apply(ctx, config = {}) {
       const n = Number(p.wakeupMergeWindowMs);
       if (!Number.isFinite(n) || n < 0 || n > 30000) throw new Error('wakeupMergeWindowMs 必须是 0-30000 的整数');
       j.wakeupMergeWindowMs = Math.floor(n);
+    }
+    if (p.autoLoop != null) j.autoLoop = !!p.autoLoop;
+    if (p.autoLoopIntervalMs != null) {
+      const n = Number(p.autoLoopIntervalMs);
+      if (!Number.isFinite(n) || n < 100 || n > 3600000) throw new Error('autoLoopIntervalMs 必须是 100-3600000 的整数');
+      j.autoLoopIntervalMs = Math.floor(n);
+    }
+    if (p.autoLoopGraceMs != null) {
+      const n = Number(p.autoLoopGraceMs);
+      if (!Number.isFinite(n) || n < 0 || n > 600000) throw new Error('autoLoopGraceMs 必须是 0-600000 的整数');
+      j.autoLoopGraceMs = Math.floor(n);
+    }
+    if (p.autoLoopMaxContinues != null) {
+      const n = Number(p.autoLoopMaxContinues);
+      if (!Number.isInteger(n) || n < 1 || n > 2000) throw new Error('autoLoopMaxContinues 必须是 1-2000 的整数');
+      j.autoLoopMaxContinues = n;
     }
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
@@ -528,6 +554,8 @@ export function apply(ctx, config = {}) {
       ok: true, mode: settings.mode, enabled: settings.enabled, autoContinue: settings.autoContinue,
       maxContinuations: settings.maxContinuations,
       wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
+      autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues,
+      loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
       outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
       lastOutboxStats,
       modes: [
@@ -688,6 +716,87 @@ export function apply(ctx, config = {}) {
     if (!s.enabled) return { ok: false, text: '插件当前为「已停止」状态' };
     if (!s.wakeupMerge) return deliverDirect(sid, text);
     return enqueueOutbox(sid, text, key);
+  }
+
+  // --- v0.9.4 auto-loop / stall driver ---
+  // Pattern borrowed from opencode-persistent-mode (state machine + periodic monitor + caps) and
+  // kimi-ralph-loop-plugin (state file as the single source of truth). The plugin does NOT decide
+  // the work itself; it only detects a stalled pipeline and nudges the lead (once per state key):
+  //   - plan done (or no plan) while the self-iteration goal is still set and not past its deadline
+  //   - a plan item's task card is still 'created' (not dispatched to a worker)
+  //   - a task is 'reported' but the lead has not accepted/rejected it
+  //   - a ready plan item has no task card yet
+  // Safety: one nudge per key, grace period before nudging, cap per goal, deadline guard,
+  // interval configurable (default 15s tick / 20s grace / 200 nudges per goal).
+  const loopStateFile = path.join(root, 'loop-state.json');
+  const loopWatch = { candidateKey: '', candidateSince: 0, lastRun: 0 };
+  function readLoopState() {
+    try { const j = JSON.parse(fs.readFileSync(loopStateFile, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; }
+  }
+  function writeLoopState(s) {
+    try { fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(loopStateFile, JSON.stringify(s, null, 1) + '\n', 'utf8'); } catch {}
+  }
+  function loopNudgeDecision() {
+    const s = readSettings();
+    if (!s.enabled || !s.autoLoop) return null;
+    const goal = readGoal();
+    if (!String(goal.text || '').trim()) return null;
+    const dl = String(goal.deadline || '').trim();
+    if (dl) { const t = Date.parse(dl.replace(' ', 'T')); if (Number.isFinite(t) && Date.now() > t) return null; }
+    const plan = readPlan();
+    const tasks = readAllTasks().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const leadTask = tasks.find((t) => t.leadSessionId);
+    const leadId = leadTask ? String(leadTask.leadSessionId) : String(readLoopState().lastLeadSessionId || '');
+    if (!leadId) return null;
+    const reported = tasks.find((t) => t.status === 'reported');
+    if (reported) {
+      return { leadId, key: 'review:' + reported.id + ':' + String(reported.updatedAt || ''),
+        text: '【大肥鱼自动续轮】任务卡 ' + reported.id + ' 已 reported，但主脑还没有验收。请立即：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker → 再按 planNote 决定下一张卡。' };
+    }
+    const prog = plan ? planProgress(plan) : null;
+    const planDone = !plan || plan.status === 'done' || (prog && prog.total > 0 && prog.done >= prog.total);
+    if (planDone) {
+      return { leadId, key: 'continue:' + (plan ? plan.id : 'none') + ':' + String(goal.updatedAt || ''),
+        text: '【大肥鱼自动续轮】计划 ' + (plan ? plan.id : '（无进行中计划）') + (plan ? ' 已全部完成（' + prog.done + '/' + prog.total + '）' : '') + '，但自我迭代总目标尚未标记完成。请立即续下一轮：foreman_plan_create（沿用当前总目标，拆下一批小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker 派活（或按卡需要主控自己跑）。不要停在验收完成。若总目标确已达成或需要用户决定：foreman_goal_set(clear=true) 或停止插件。' };
+    }
+    const items = Array.isArray(plan.items) ? plan.items : [];
+    const ip = items.find((it) => it.status === 'in_progress' && it.taskId);
+    if (ip) {
+      let t = null; try { t = loadTask(root, ip.taskId); } catch {}
+      if (!t || t.status === 'created') {
+        return { leadId, key: 'spawn:' + (t ? t.id : ip.id + ':' + ip.taskId),
+          text: '【大肥鱼自动续轮】计划项 ' + ip.id + ' 的任务卡 ' + ip.taskId + ' 还没有派活（status=created）。请立即 foreman_spawn_worker(task_id="' + ip.taskId + '") 派给执行组；若这张卡按计划由主控自己跑，请直接开始并在完成后 foreman_task_update reported。' };
+      }
+      return null; // dispatched: worker is running; reported handled above; accepted advances via autoAdvance
+    }
+    const ready = planReadyItems(plan);
+    if (ready.length) {
+      return { leadId, key: 'next:' + plan.id + ':' + ready[0].id,
+        text: '【大肥鱼自动续轮】计划 ' + plan.id + ' 的 ready 计划项 ' + ready[0].id + '（' + String(ready[0].title || '') + '）还没有生成任务卡。请立即 foreman_plan_next 生成任务卡，再 foreman_spawn_worker 派活。' };
+    }
+    return null;
+  }
+  async function loopTick(force) {
+    let s; try { s = readSettings(); } catch { return; }
+    if (!s.enabled || !s.autoLoop) { loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return; }
+    const now = Date.now();
+    if (!force && now - loopWatch.lastRun < s.autoLoopIntervalMs) return;
+    loopWatch.lastRun = now;
+    let d = null; try { d = loopNudgeDecision(); } catch { d = null; }
+    if (!d) { loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return; }
+    if (loopWatch.candidateKey !== d.key) { loopWatch.candidateKey = d.key; loopWatch.candidateSince = now; return; }
+    if (now - loopWatch.candidateSince < s.autoLoopGraceMs) return;
+    let st = readLoopState();
+    const goalStamp = String(readGoal().updatedAt || '');
+    if (st.goalStamp !== goalStamp) st = { goalStamp, totalNudges: 0, lastLeadSessionId: d.leadId };
+    if (st.lastNudgeKey === d.key) return;
+    if ((st.totalNudges || 0) >= s.autoLoopMaxContinues) return;
+    let r = null; try { r = await deliverToSession(d.leadId, d.text, 'loop:' + d.key); } catch { r = null; }
+    if (r && r.ok) {
+      st.lastNudgeKey = d.key; st.lastNudgeAt = new Date().toISOString(); st.totalNudges = (st.totalNudges || 0) + 1; st.lastLeadSessionId = d.leadId;
+      writeLoopState(st);
+      try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key); } catch {}
+    }
   }
   function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }
   function readAllTasks() {
@@ -981,6 +1090,7 @@ export function apply(ctx, config = {}) {
               }
             }
           } catch {}
+          try { void loopTick(); } catch {}
           return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + reviewNote + planNote + mergeNote };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
       },
@@ -1648,5 +1758,21 @@ export function apply(ctx, config = {}) {
     });
   } catch (e) {
     try { ctx.logger?.warn?.('bigfatfish auto-continue setup failed: ' + String(e?.message || e)); } catch {}
+  }
+
+  // --- v0.9.4 auto-loop monitor: dynamic timer (<=5s), loopTick() applies interval + grace + caps ---
+  try {
+    let loopTimer = null, loopDisposed = false;
+    const scheduleLoop = () => {
+      if (loopDisposed) return;
+      let iv = 15000; try { iv = readSettings().autoLoopIntervalMs; } catch {}
+      const delay = Math.max(100, Math.min(5000, iv));
+      loopTimer = setTimeout(() => { try { void loopTick(); } catch {} scheduleLoop(); }, delay);
+      if (loopTimer && typeof loopTimer.unref === 'function') loopTimer.unref();
+    };
+    scheduleLoop();
+    try { ctx.effect(() => () => { loopDisposed = true; if (loopTimer) clearTimeout(loopTimer); }, 'foreman auto-loop monitor'); } catch {}
+  } catch (e) {
+    try { ctx.logger?.warn?.('bigfatfish auto-loop monitor setup failed: ' + String(e?.message || e)); } catch {}
   }
 }

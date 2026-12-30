@@ -6,6 +6,13 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.4 · 2026-12-30 — 自动续轮看门狗（计划完成 / 任务卡未派活 / reported 未验收 → 自动唤醒主脑继续）
+- 新增「自动续轮」看门狗（参考 opencode-persistent-mode 的周期监控 + kimi-ralph-loop 的状态文件单一事实源）：计划全部完成但总目标未完成 / 任务卡 created 未派活 / 任务 reported 未验收 / ready 计划项无任务卡 → 宽限期后自动唤醒主脑续轮，不再等 20 分钟定时巡检
+- 安全护栏：同一状态只提醒 1 次；默认每 15s 检查、20s 宽限、每个总目标最多 200 次；总目标带期限且已过期不提醒；goal 更新后重置计数；状态写入 `<root>/loop-state.json`（lastNudgeKey / lastNudgeAt / totalNudges）
+- 设置页新增「自动续轮：开/关」按钮；`settings.json` 可调 `autoLoop` / `autoLoopIntervalMs` / `autoLoopGraceMs` / `autoLoopMaxContinues`
+- 只提醒主脑，不自动建计划/派活（保留主脑决策与验收门）
+- 测试 `test/loop.mjs`：计划完成→续轮、created→派活、reported→验收、ready 项→plan_next、关闭不提醒、过期不提醒、同状态不重复 — ALL PASS
+
 ## v0.9.3 · 2026-12-30 — 消息合并（发件箱积压自动合并成一条）+ 设置页开关
 - 新增「消息合并」发件箱：主脑/worker 正忙时，自动唤醒（`foreman_task_update` 的 reported/blocked）与 `foreman_send_message` 先进发件箱；等目标空闲后合并成一条 followup 送达（只占 1 个回合），不再一条消息一个回合堆几十条
 - 合并规则：≥ `wakeupMergeThreshold`（默认 2）条等待即合并；单条先等 `wakeupMergeWindowMs`（默认 800ms）窗口；同一任务+状态的重复唤醒按 key 去重并计数；合并正文上限 7000 字，超出截断并提示

@@ -191,6 +191,10 @@ window.__ModuleLoader__.load({
           }, '自动续写：' + (state.autoContinue ? '开' : '关')),
           h('button', {
             style: ui.btn,
+            onClick: () => patchSettings({ autoLoop: !state.autoLoop }), disabled: busy,
+          }, '自动续轮：' + (state.autoLoop ? '开' : '关')),
+          h('button', {
+            style: ui.btn,
             onClick: () => patchSettings({ wakeupMerge: !state.wakeupMerge }), disabled: busy,
           }, '消息合并：' + (state.wakeupMerge ? '开' : '关')),
           h('input', {
@@ -207,6 +211,11 @@ window.__ModuleLoader__.load({
           state.wakeupMerge
             ? ('消息合并：开 —— 主脑正忙时积压的自动唤醒 / 跨会话消息，≥' + state.wakeupMergeThreshold + ' 条（或 ' + state.wakeupMergeWindowMs + 'ms 窗口内多条）会自动合并成 1 条，在主脑空闲后一次送达（只占 1 个回合）。')
             : '消息合并：关 —— 每条自动唤醒 / 跨会话消息各自 followup（旧行为，容易堆很多回合）。'
+        ),
+        h('div', { style: { ...ui.muted, marginBottom: 10 } },
+          state.autoLoop
+            ? ('自动续轮：开 —— 计划全部完成 / 任务卡未派活 / reported 未验收，且总目标还没完成时，约 ' + Math.round(((state.autoLoopIntervalMs || 15000) + (state.autoLoopGraceMs || 20000)) / 1000) + ' 秒后自动唤醒主脑继续下一轮（同一状态只提醒 1 次；总目标有期限，过期不提醒）。最近提醒：' + ((state.loop && state.loop.lastNudgeAt) || '无'))
+            : '自动续轮：关 —— 计划完成后不会自动唤醒主脑续下一轮（需要等定时任务或用户发消息）。'
         ),
         err ? h('div', { style: ui.err }, err) : null,
         h('div', { style: ui.panel },

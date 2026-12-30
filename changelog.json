@@ -7,6 +7,18 @@
   },
   "entries": [
     {
+      "version": "0.9.4",
+      "date": "2026-12-30",
+      "title": "自动续轮看门狗（计划完成/任务卡未派活/reported 未验收 → 自动唤醒主脑继续）",
+      "items": [
+        "新增「自动续轮」看门狗（参考 opencode-persistent-mode 的周期监控 + kimi-ralph-loop 的状态文件单一事实源）：计划全部完成但总目标未完成 / 任务卡 created 未派活 / 任务 reported 未验收 / ready 计划项无任务卡 → 宽限期后自动唤醒主脑续轮，不再等 20 分钟定时巡检",
+        "安全护栏：同一状态只提醒 1 次；默认每 15s 检查、20s 宽限、每个总目标最多 200 次；总目标带期限且已过期不提醒；goal 更新后重置计数；状态写入 <root>/loop-state.json（lastNudgeKey/lastNudgeAt/totalNudges）",
+        "设置页新增「自动续轮：开/关」按钮；settings.json 可调 autoLoop / autoLoopIntervalMs / autoLoopGraceMs / autoLoopMaxContinues",
+        "只提醒主脑，不自动建计划/派活（保留主脑决策与验收门）",
+        "测试 test/loop.mjs：计划完成→续轮、created→派活、reported→验收、ready 项→plan_next、关闭不提醒、过期不提醒、同状态不重复 — ALL PASS"
+      ]
+    },
+    {
       "version": "0.9.3",
       "date": "2026-12-30",
       "title": "消息合并（发件箱积压自动合并成一条）+ 设置页开关",
