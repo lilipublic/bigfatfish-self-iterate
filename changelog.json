@@ -16,7 +16,8 @@
         "评审默认走免费网关 worker 模型（reviewViaWorker 默认 true，可用 reviewProvider/reviewModel 覆盖；设 reviewViaWorker=false 回到主脑模型评审）",
         "设置页新增「轻量主脑：开/关」「评审走网关：开/关」按钮",
         "新增 test/lightweight.mjs：验证新建 fresh lead 会话、同模型、紧凑 brief、旧会话不被唤醒、loop-state 记录、session 模式回退 — ALL PASS；loop/coalesce/smoke 仍全过",
-        "设计参考：kimi-ralph-loop-plugin（Ralph 式每轮 fresh context + 状态文件当记忆）、opencode-persistent-mode（监控/状态机/上限）、Anthropic 上下文工程（子代理隔离 + 压缩）"
+        "设计参考：kimi-ralph-loop-plugin（Ralph 式每轮 fresh context + 状态文件当记忆）、opencode-persistent-mode（监控/状态机/上限）、Anthropic 上下文工程（子代理隔离 + 压缩）",
+        "修复：同一停滞状态可在 autoLoopRepeatMs（默认 10 分钟，且不短于冷却）后重发提醒（仍受 autoLoopMaxContinues 上限约束），避免重载/漏提醒后 loop 永久不再触发；同一状态短时间仍不重复"
       ]
     },
     {

@@ -468,10 +468,12 @@ export function apply(ctx, config = {}) {
     // v0.9.6 token saver: auto-loop starts a FRESH lightweight 大肥鱼 lead session (same model, tiny context, Ralph-style
     // state-in-files) instead of waking the ever-growing main chat; reviews default to the free gateway worker model.
     const loopLeadMode = (j.loopLeadMode === 'session' || cfg.loopLeadMode === 'session') ? 'session' : 'lightweight';
+    const alr = Number(j.autoLoopRepeatMs != null ? j.autoLoopRepeatMs : (cfg.autoLoopRepeatMs != null ? cfg.autoLoopRepeatMs : 600000));
+    const autoLoopRepeatMs = Number.isFinite(alr) && alr >= 0 && alr <= 86400000 ? Math.floor(alr) : 600000;
     const reviewViaWorker = (j.reviewViaWorker != null ? j.reviewViaWorker !== false : (cfg.reviewViaWorker !== false));
     const reviewProvider = (j.reviewProvider != null && String(j.reviewProvider).trim()) ? String(j.reviewProvider).trim() : (typeof cfg.reviewProvider === 'string' && cfg.reviewProvider.trim() ? cfg.reviewProvider.trim() : '');
     const reviewModel = (j.reviewModel != null && String(j.reviewModel).trim()) ? String(j.reviewModel).trim() : (typeof cfg.reviewModel === 'string' && cfg.reviewModel.trim() ? cfg.reviewModel.trim() : '');
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel };
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, autoLoopRepeatMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -533,6 +535,11 @@ export function apply(ctx, config = {}) {
       const m = String(p.loopLeadMode);
       if (m !== 'lightweight' && m !== 'session') throw new Error("loopLeadMode 必须是 lightweight 或 session");
       j.loopLeadMode = m;
+    }
+    if (p.autoLoopRepeatMs != null) {
+      const n = Number(p.autoLoopRepeatMs);
+      if (!Number.isFinite(n) || n < 0 || n > 86400000) throw new Error('autoLoopRepeatMs 必须是 0-86400000 的整数');
+      j.autoLoopRepeatMs = Math.floor(n);
     }
     if (p.reviewViaWorker != null) j.reviewViaWorker = !!p.reviewViaWorker;
     if (p.reviewProvider != null) j.reviewProvider = String(p.reviewProvider).trim().slice(0, 200);
@@ -821,7 +828,13 @@ export function apply(ctx, config = {}) {
     let st = readLoopState();
     const goalStamp = String(readGoal().updatedAt || '');
     if (st.goalStamp !== goalStamp) st = { goalStamp, totalNudges: 0, lastLeadSessionId: d.leadId };
-    if (st.lastNudgeKey === d.key) return;
+    // v0.9.6: a stalled state may be re-nudged after autoLoopRepeatMs (default 10 min, never below cooldown),
+    // so a restart / missed nudge cannot freeze the loop forever; still bounded by autoLoopMaxContinues.
+    if (st.lastNudgeKey === d.key) {
+      const lastAt = Date.parse(st.lastNudgeAt || '');
+      const repeatMs = Math.max(s.autoLoopRepeatMs != null ? s.autoLoopRepeatMs : 600000, s.autoLoopCooldownMs || 0);
+      if (!Number.isFinite(lastAt) || now - lastAt < repeatMs) return;
+    }
     if ((st.totalNudges || 0) >= s.autoLoopMaxContinues) return;
     if (st.lastNudgeAt) { const lastAt = Date.parse(st.lastNudgeAt); if (Number.isFinite(lastAt) && now - lastAt < (s.autoLoopCooldownMs || 0)) return; }
     // v0.9.5: the nudge is checked again at delivery time; if the state advanced meanwhile it is dropped
