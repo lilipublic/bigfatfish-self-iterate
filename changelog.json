@@ -7,6 +7,18 @@
   },
   "entries": [
     {
+      "version": "0.9.5",
+      "date": "2026-12-30",
+      "title": "省 token 守卫：自动续轮提醒送达前新鲜度校验 + 冷却 + 上限下调",
+      "items": [
+        "自动续轮提醒（loop nudge）进发件箱时带新鲜度校验：目标空闲后、真正 followup 前重新 loopNudgeDecision；状态已推进（如任务已验收）则丢弃，不再为过期状态多烧一个整上下文回合（lastOutboxStats.dropped 记录丢弃数）",
+        "新增 autoLoopCooldownMs（默认 60000ms）：两次自动续轮提醒的最小间隔；autoLoopMaxContinues 默认从 200 下调到 50（每个总目标）",
+        "fresh reported（<2 分钟）不再由 loop 重复提醒——foreman_task_update 的自动唤醒已通知主脑；超过 2 分钟仍未验收才补发 review 提醒",
+        "提醒文本要求主脑在同一回合完成 plan_create → plan_next → spawn_worker，减少回合数；设置页/API 暴露 autoLoopCooldownMs",
+        "测试 test/loop.mjs 更新并 ALL PASS（fresh reported 不再重复提醒、stale reported 补提醒、冷却 0 时其余场景照常）；coalesce/smoke 测试仍通过"
+      ]
+    },
+    {
       "version": "0.9.4",
       "date": "2026-12-30",
       "title": "自动续轮看门狗（计划完成/任务卡未派活/reported 未验收 → 自动唤醒主脑继续）",

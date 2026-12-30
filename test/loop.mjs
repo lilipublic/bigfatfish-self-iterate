@@ -23,7 +23,7 @@ const ctx = {
   get(name) { return name === 'agents' ? agents : undefined; },
   on() {}, logger: { info() {}, warn() {} },
 };
-const baseSettings = { enabled: true, autoLoop: true, autoLoopIntervalMs: 100, autoLoopGraceMs: 0, autoLoopMaxContinues: 50, wakeupMerge: true, wakeupMergeThreshold: 1, wakeupMergeWindowMs: 50 };
+const baseSettings = { enabled: true, autoLoop: true, autoLoopIntervalMs: 100, autoLoopGraceMs: 0, autoLoopMaxContinues: 50, autoLoopCooldownMs: 0, wakeupMerge: true, wakeupMergeThreshold: 1, wakeupMergeWindowMs: 50 };
 fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify(baseSettings), 'utf8');
 const goal = { text: '把自研引擎做到 G0 验收通过', deadline: '2099-01-01 00:00', accept: 'short_1 对齐', updatedAt: '2026-12-30T14:00:00.000Z' };
 fs.writeFileSync(path.join(root, 'goal.json'), JSON.stringify(goal), 'utf8');
@@ -31,8 +31,8 @@ function writePlan(id, status, itemStatus, taskId) {
   const plan = { id, title: 'plan ' + id, goal: goal.text, status, enforce: true, autoAdvance: true, items: [{ id: 'P1', title: '做一件事', status: itemStatus, taskId, dependsOn: [], accept: [], evidence: '', note: '' }] };
   fs.writeFileSync(path.join(root, 'plan.json'), JSON.stringify(plan), 'utf8');
 }
-function writeTask(id, status) {
-  const t = { id, title: '任务 ' + id, goal: 'g', status, worker: 'Worker fresh ' + workerId, leadSessionId: leadId, evidence: '', note: '', createdAt: '2026-12-30T14:00:00.000Z', updatedAt: new Date().toISOString(), history: [], accept: [], inputs: [], deliverables: [], budget: '', stop: [] };
+function writeTask(id, status, ageMs = 0) {
+  const t = { id, title: '任务 ' + id, goal: 'g', status, worker: 'Worker fresh ' + workerId, leadSessionId: leadId, evidence: '', note: '', createdAt: '2026-12-30T14:00:00.000Z', updatedAt: new Date(Date.now() - ageMs).toISOString(), history: [], accept: [], inputs: [], deliverables: [], budget: '', stop: [] };
   fs.writeFileSync(path.join(root, 'tasks', id + '.json'), JSON.stringify(t), 'utf8');
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -56,10 +56,14 @@ writePlan('plan-B', 'active', 'in_progress', 'T20261230-0001-bbbb');
 await sleep(700);
 check('B1 created task -> spawn nudge', followups.length === 2 && followups[1].includes('还没有派活') && followups[1].includes('foreman_spawn_worker'), 'n=' + followups.length + ' ' + String(followups[1] || '').slice(0, 80));
 
-// C. task reported but not reviewed -> review nudge
-writeTask('T20261230-0001-bbbb', 'reported');
+// C. fresh reported -> no loop nudge (the task_update auto-wakeup already notifies the lead)
+writeTask('T20261230-0001-bbbb', 'reported', 0);
+await sleep(300);
+check('C0 fresh reported -> no duplicate review nudge', followups.length === 2, 'n=' + followups.length);
+// C1. stale reported (>= 2 min old, wakeup missed) -> review nudge
+writeTask('T20261230-0001-bbbb', 'reported', 180000);
 await sleep(700);
-check('C1 reported task -> review nudge', followups.length === 3 && followups[2].includes('还没有验收'), 'n=' + followups.length + ' ' + String(followups[2] || '').slice(0, 80));
+check('C1 stale reported task -> review nudge', followups.length === 3 && followups[2].includes('还没有验收'), 'n=' + followups.length + ' ' + String(followups[2] || '').slice(0, 80));
 
 // D. autoLoop off -> silent
 fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ ...baseSettings, autoLoop: false }), 'utf8');

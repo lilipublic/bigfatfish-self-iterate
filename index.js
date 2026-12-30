@@ -460,9 +460,12 @@ export function apply(ctx, config = {}) {
     const autoLoopIntervalMs = Number.isFinite(ali) && ali >= 100 && ali <= 3600000 ? Math.floor(ali) : 15000;
     const alg = Number(j.autoLoopGraceMs != null ? j.autoLoopGraceMs : (cfg.autoLoopGraceMs != null ? cfg.autoLoopGraceMs : 20000));
     const autoLoopGraceMs = Number.isFinite(alg) && alg >= 0 && alg <= 600000 ? Math.floor(alg) : 20000;
-    const alm = Number(j.autoLoopMaxContinues != null ? j.autoLoopMaxContinues : (cfg.autoLoopMaxContinues != null ? cfg.autoLoopMaxContinues : 200));
-    const autoLoopMaxContinues = Number.isInteger(alm) && alm >= 1 && alm <= 2000 ? alm : 200;
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues };
+    const alm = Number(j.autoLoopMaxContinues != null ? j.autoLoopMaxContinues : (cfg.autoLoopMaxContinues != null ? cfg.autoLoopMaxContinues : 50));
+    const autoLoopMaxContinues = Number.isInteger(alm) && alm >= 1 && alm <= 2000 ? alm : 50;
+    // v0.9.5: token guard — minimum gap between auto-loop nudges (each nudge is a full-context lead turn)
+    const alc = Number(j.autoLoopCooldownMs != null ? j.autoLoopCooldownMs : (cfg.autoLoopCooldownMs != null ? cfg.autoLoopCooldownMs : 60000));
+    const autoLoopCooldownMs = Number.isFinite(alc) && alc >= 0 && alc <= 3600000 ? Math.floor(alc) : 60000;
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -515,6 +518,11 @@ export function apply(ctx, config = {}) {
       if (!Number.isInteger(n) || n < 1 || n > 2000) throw new Error('autoLoopMaxContinues 必须是 1-2000 的整数');
       j.autoLoopMaxContinues = n;
     }
+    if (p.autoLoopCooldownMs != null) {
+      const n = Number(p.autoLoopCooldownMs);
+      if (!Number.isFinite(n) || n < 0 || n > 3600000) throw new Error('autoLoopCooldownMs 必须是 0-3600000 的整数');
+      j.autoLoopCooldownMs = Math.floor(n);
+    }
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
@@ -554,7 +562,7 @@ export function apply(ctx, config = {}) {
       ok: true, mode: settings.mode, enabled: settings.enabled, autoContinue: settings.autoContinue,
       maxContinuations: settings.maxContinuations,
       wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
-      autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues,
+      autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues, autoLoopCooldownMs: settings.autoLoopCooldownMs,
       loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
       outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
       lastOutboxStats,
@@ -665,7 +673,7 @@ export function apply(ctx, config = {}) {
     }
     return { text: out, merged: true };
   }
-  function enqueueOutbox(sid, text, key) {
+  function enqueueOutbox(sid, text, key, fresh) {
     const s = readSettings();
     if (!s.enabled) return { ok: false, text: '插件当前为「已停止」状态' };
     if (!sid) return { ok: false, text: '缺少目标 session id' };
@@ -673,8 +681,8 @@ export function apply(ctx, config = {}) {
     if (!box) { box = { items: [], running: false }; outbox.set(sid, box); }
     const k = key || ('msg:' + crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, 12));
     const hit = box.items.find((x) => x.key === k);
-    if (hit) { hit.count += 1; hit.text = String(text); hit.at = Date.now(); }
-    else box.items.push({ key: k, text: String(text), at: Date.now(), count: 1 });
+    if (hit) { hit.count += 1; hit.text = String(text); hit.at = Date.now(); hit.fresh = fresh || null; }
+    else box.items.push({ key: k, text: String(text), at: Date.now(), count: 1, fresh: fresh || null });
     if (!box.running) startOutboxFlush(sid, box);
     return { ok: true, text: '', queued: true, pending: box.items.length };
   }
@@ -695,13 +703,18 @@ export function apply(ctx, config = {}) {
           if (remain <= 0) break;
           await outboxWait(Math.min(remain, 100));
         }
-        const items = box.items.splice(0, box.items.length);
+        const raw = box.items.splice(0, box.items.length);
+        // v0.9.5: token guard — drop nudges whose condition is no longer true at delivery time
+        // (the state may have advanced while this turn was busy; a stale nudge costs a whole extra turn).
+        const items = raw.filter((it) => { if (typeof it.fresh !== 'function') return true; try { return it.fresh() !== false; } catch { return false; } });
+        const dropped = raw.length - items.length;
+        if (dropped) { try { ctx.logger?.info?.('bigfatfish outbox: dropped ' + dropped + ' stale message(s) for ' + sid); } catch {} }
         if (items.length) {
           const m = mergeOutbox(items);
           const dr = await deliverDirect(sid, m.text);
-          lastOutboxStats = { sid, at: new Date().toISOString(), items: items.length, merged: m.merged, delivered: !!dr.ok, error: dr.ok ? '' : String(dr.text || '') };
+          lastOutboxStats = { sid, at: new Date().toISOString(), items: items.length, dropped, merged: m.merged, delivered: !!dr.ok, error: dr.ok ? '' : String(dr.text || '') };
           try { ctx.logger?.info?.('bigfatfish outbox: ' + items.length + ' message(s) -> ' + (m.merged ? '1 merged followup' : '1 followup') + ' to ' + sid + (dr.ok ? '' : ' FAILED: ' + dr.text)); } catch {}
-        }
+        } else if (dropped) { lastOutboxStats = { sid, at: new Date().toISOString(), items: 0, dropped, merged: false, delivered: false, error: '' }; }
       } catch (e) {
         try { ctx.logger?.warn?.('bigfatfish outbox flush failed: ' + String(e?.message || e)); } catch {}
       } finally {
@@ -711,11 +724,11 @@ export function apply(ctx, config = {}) {
       }
     })();
   }
-  async function deliverToSession(sid, text, key) {
+  async function deliverToSession(sid, text, key, fresh) {
     const s = readSettings();
     if (!s.enabled) return { ok: false, text: '插件当前为「已停止」状态' };
-    if (!s.wakeupMerge) return deliverDirect(sid, text);
-    return enqueueOutbox(sid, text, key);
+    if (!s.wakeupMerge) { if (typeof fresh === 'function') { try { if (fresh() === false) return { ok: false, text: 'stale' }; } catch {} } return deliverDirect(sid, text); }
+    return enqueueOutbox(sid, text, key, fresh);
   }
 
   // --- v0.9.4 auto-loop / stall driver ---
@@ -750,14 +763,18 @@ export function apply(ctx, config = {}) {
     if (!leadId) return null;
     const reported = tasks.find((t) => t.status === 'reported');
     if (reported) {
+      // v0.9.5: a fresh 'reported' already auto-wakes the lead (foreman_task_update wakeup), so the loop
+      // only nudges when the report is stale (>= 2 min) — avoids a duplicate turn for the same event.
+      const age = Date.now() - Date.parse(reported.updatedAt || '');
+      if (!(age >= 120000)) return null;
       return { leadId, key: 'review:' + reported.id + ':' + String(reported.updatedAt || ''),
-        text: '【大肥鱼自动续轮】任务卡 ' + reported.id + ' 已 reported，但主脑还没有验收。请立即：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker → 再按 planNote 决定下一张卡。' };
+        text: '【大肥鱼自动续轮】任务卡 ' + reported.id + ' 已 reported 超过 2 分钟，但主脑还没有验收。请立即：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker → 再按 planNote 决定下一张卡。' };
     }
     const prog = plan ? planProgress(plan) : null;
     const planDone = !plan || plan.status === 'done' || (prog && prog.total > 0 && prog.done >= prog.total);
     if (planDone) {
       return { leadId, key: 'continue:' + (plan ? plan.id : 'none') + ':' + String(goal.updatedAt || ''),
-        text: '【大肥鱼自动续轮】计划 ' + (plan ? plan.id : '（无进行中计划）') + (plan ? ' 已全部完成（' + prog.done + '/' + prog.total + '）' : '') + '，但自我迭代总目标尚未标记完成。请立即续下一轮：foreman_plan_create（沿用当前总目标，拆下一批小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker 派活（或按卡需要主控自己跑）。不要停在验收完成。若总目标确已达成或需要用户决定：foreman_goal_set(clear=true) 或停止插件。' };
+        text: '【大肥鱼自动续轮】计划 ' + (plan ? plan.id : '（无进行中计划）') + (plan ? ' 已全部完成（' + prog.done + '/' + prog.total + '）' : '') + '，但自我迭代总目标尚未标记完成。请立即续下一轮，并尽量在同一个回合内做完以减少回合开销：foreman_plan_create（沿用当前总目标，拆下一批小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker 派活（或按卡需要主控自己跑）。不要停在验收完成。若总目标确已达成或需要用户决定：foreman_goal_set(clear=true) 或停止插件。' };
     }
     const items = Array.isArray(plan.items) ? plan.items : [];
     const ip = items.find((it) => it.status === 'in_progress' && it.taskId);
@@ -791,11 +808,14 @@ export function apply(ctx, config = {}) {
     if (st.goalStamp !== goalStamp) st = { goalStamp, totalNudges: 0, lastLeadSessionId: d.leadId };
     if (st.lastNudgeKey === d.key) return;
     if ((st.totalNudges || 0) >= s.autoLoopMaxContinues) return;
-    let r = null; try { r = await deliverToSession(d.leadId, d.text, 'loop:' + d.key); } catch { r = null; }
+    if (st.lastNudgeAt) { const lastAt = Date.parse(st.lastNudgeAt); if (Number.isFinite(lastAt) && now - lastAt < (s.autoLoopCooldownMs || 0)) return; }
+    // v0.9.5: the nudge is checked again at delivery time; if the state advanced meanwhile it is dropped
+    const fresh = () => { try { const dd = loopNudgeDecision(); return !!(dd && dd.key === d.key); } catch { return false; } };
+    let r = null; try { r = await deliverToSession(d.leadId, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
     if (r && r.ok) {
       st.lastNudgeKey = d.key; st.lastNudgeAt = new Date().toISOString(); st.totalNudges = (st.totalNudges || 0) + 1; st.lastLeadSessionId = d.leadId;
       writeLoopState(st);
-      try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key); } catch {}
+      try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key + (r.queued ? ' (queued)' : '')); } catch {}
     }
   }
   function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }

@@ -6,6 +6,13 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.5 · 2026-12-30 — 省 token 守卫：自动续轮提醒送达前新鲜度校验 + 冷却 + 上限下调
+- 自动续轮提醒（loop nudge）进发件箱时带新鲜度校验：目标空闲后、真正 followup 前重新 `loopNudgeDecision`；状态已推进（如任务已验收）则丢弃，不再为过期状态多烧一个整上下文回合（`lastOutboxStats.dropped` 记录丢弃数）
+- 新增 `autoLoopCooldownMs`（默认 60000ms）：两次自动续轮提醒的最小间隔；`autoLoopMaxContinues` 默认从 200 下调到 50（每个总目标）
+- fresh reported（<2 分钟）不再由 loop 重复提醒——`foreman_task_update` 的自动唤醒已通知主脑；超过 2 分钟仍未验收才补发 review 提醒
+- 提醒文本要求主脑在同一回合完成 plan_create → plan_next → spawn_worker，减少回合数；设置页/API 暴露 `autoLoopCooldownMs`
+- 测试 `test/loop.mjs` 更新并 ALL PASS（fresh reported 不再重复提醒、stale reported 补提醒、冷却 0 时其余场景照常）；coalesce/smoke 测试仍通过
+
 ## v0.9.4 · 2026-12-30 — 自动续轮看门狗（计划完成 / 任务卡未派活 / reported 未验收 → 自动唤醒主脑继续）
 - 新增「自动续轮」看门狗（参考 opencode-persistent-mode 的周期监控 + kimi-ralph-loop 的状态文件单一事实源）：计划全部完成但总目标未完成 / 任务卡 created 未派活 / 任务 reported 未验收 / ready 计划项无任务卡 → 宽限期后自动唤醒主脑续轮，不再等 20 分钟定时巡检
 - 安全护栏：同一状态只提醒 1 次；默认每 15s 检查、20s 宽限、每个总目标最多 200 次；总目标带期限且已过期不提醒；goal 更新后重置计数；状态写入 `<root>/loop-state.json`（lastNudgeKey / lastNudgeAt / totalNudges）
