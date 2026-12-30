@@ -6,6 +6,14 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.6 · 2026-12-30 — 轻量主脑会话（Ralph 式 fresh context）+ 评审默认走免费网关
+- 自动续轮触发时不再唤醒旧长会话：插件用同一大肥鱼模型（读取 lead 的 provider/model）新建一个短上下文会话（挂到工作区），只喂总目标 + 计划/任务摘要 + 本轮指令 + 省 token 规则（几 KB）；旧主脑会话不再被 nudge，避免每轮重放几百万 token 历史
+- `loopLeadMode`: `lightweight`（默认）| `session`（旧行为）；创建失败/无法确定主脑模型时自动回退；`loop-state.json` 记录 `lastLightweightLead`
+- 评审默认走免费网关 worker 模型（`reviewViaWorker` 默认 true，可用 `reviewProvider` / `reviewModel` 覆盖；`reviewViaWorker:false` 回到主脑模型评审）
+- 设置页新增「轻量主脑：开/关」「评审走网关：开/关」按钮
+- 新增 `test/lightweight.mjs`（fresh lead 会话、同模型、紧凑 brief、旧会话不被唤醒、loop-state、session 模式回退）— ALL PASS；loop/coalesce/smoke 仍全过
+- 设计参考：kimi-ralph-loop-plugin（Ralph 式 fresh context + 状态文件）、opencode-persistent-mode、Anthropic 上下文工程（子代理隔离 + 压缩）
+
 ## v0.9.5 · 2026-12-30 — 省 token 守卫：自动续轮提醒送达前新鲜度校验 + 冷却 + 上限下调
 - 自动续轮提醒（loop nudge）进发件箱时带新鲜度校验：目标空闲后、真正 followup 前重新 `loopNudgeDecision`；状态已推进（如任务已验收）则丢弃，不再为过期状态多烧一个整上下文回合（`lastOutboxStats.dropped` 记录丢弃数）
 - 新增 `autoLoopCooldownMs`（默认 60000ms）：两次自动续轮提醒的最小间隔；`autoLoopMaxContinues` 默认从 200 下调到 50（每个总目标）

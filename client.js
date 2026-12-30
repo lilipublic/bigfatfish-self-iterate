@@ -195,6 +195,14 @@ window.__ModuleLoader__.load({
           }, '自动续轮：' + (state.autoLoop ? '开' : '关')),
           h('button', {
             style: ui.btn,
+            onClick: () => patchSettings({ loopLeadMode: state.loopLeadMode === 'lightweight' ? 'session' : 'lightweight' }), disabled: busy,
+          }, '轻量主脑：' + (state.loopLeadMode === 'lightweight' ? '开' : '关')),
+          h('button', {
+            style: ui.btn,
+            onClick: () => patchSettings({ reviewViaWorker: !state.reviewViaWorker }), disabled: busy,
+          }, '评审走网关：' + (state.reviewViaWorker ? '开' : '关')),
+          h('button', {
+            style: ui.btn,
             onClick: () => patchSettings({ wakeupMerge: !state.wakeupMerge }), disabled: busy,
           }, '消息合并：' + (state.wakeupMerge ? '开' : '关')),
           h('input', {
@@ -214,7 +222,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { ...ui.muted, marginBottom: 10 } },
           state.autoLoop
-            ? ('自动续轮：开 —— 计划全部完成 / 任务卡未派活 / reported 未验收，且总目标还没完成时，约 ' + Math.round(((state.autoLoopIntervalMs || 15000) + (state.autoLoopGraceMs || 20000)) / 1000) + ' 秒后自动唤醒主脑继续下一轮（同一状态只提醒 1 次；总目标有期限，过期不提醒）。最近提醒：' + ((state.loop && state.loop.lastNudgeAt) || '无'))
+            ? ('自动续轮：开 —— 计划全部完成 / 任务卡未派活 / reported 未验收，且总目标还没完成时，约 ' + Math.round(((state.autoLoopIntervalMs || 15000) + (state.autoLoopGraceMs || 20000)) / 1000) + ' 秒后自动唤醒主脑继续下一轮（同一状态只提醒 1 次；总目标有期限，过期不提醒）。' + (state.loopLeadMode !== 'session' ? '轻量主脑：每轮新建短上下文会话（同一大肥鱼模型），不把旧长对话再灌一遍。' : '轻量主脑关：沿用旧行为，提醒发回当前长会话（更费 token）。') + '评审走网关：' + (state.reviewViaWorker ? '开（默认免费 ' + (state.reviewProvider || state.workerProvider) + '/' + (state.reviewModel || state.workerModel) + '）' : '关（用主脑模型评审，计费）') + '。最近提醒：' + ((state.loop && state.loop.lastNudgeAt) || '无'))
             : '自动续轮：关 —— 计划完成后不会自动唤醒主脑续下一轮（需要等定时任务或用户发消息）。'
         ),
         err ? h('div', { style: ui.err }, err) : null,

@@ -23,7 +23,7 @@ const ctx = {
   get(name) { return name === 'agents' ? agents : undefined; },
   on() {}, logger: { info() {}, warn() {} },
 };
-const baseSettings = { enabled: true, autoLoop: true, autoLoopIntervalMs: 100, autoLoopGraceMs: 0, autoLoopMaxContinues: 50, autoLoopCooldownMs: 0, wakeupMerge: true, wakeupMergeThreshold: 1, wakeupMergeWindowMs: 50 };
+const baseSettings = { enabled: true, autoLoop: true, autoLoopIntervalMs: 100, autoLoopGraceMs: 0, autoLoopMaxContinues: 50, autoLoopCooldownMs: 0, wakeupMerge: true, wakeupMergeThreshold: 1, wakeupMergeWindowMs: 50, loopLeadMode: 'session' };
 fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify(baseSettings), 'utf8');
 const goal = { text: '把自研引擎做到 G0 验收通过', deadline: '2099-01-01 00:00', accept: 'short_1 对齐', updatedAt: '2026-12-30T14:00:00.000Z' };
 fs.writeFileSync(path.join(root, 'goal.json'), JSON.stringify(goal), 'utf8');

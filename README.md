@@ -8,6 +8,11 @@
 
 ## 功能
 
+- **🪶 轻量主脑 + 评审走网关（v0.9.6，省 token）**
+  - 自动续轮触发时不再唤醒旧长会话，而是用同一大肥鱼模型新建一个**短上下文主脑会话**（Ralph 式：状态放文件、每轮 fresh），只喂总目标 + 当前计划/任务摘要 + 本轮指令；旧会话不再被反复重放。
+  - `loopLeadMode`: `lightweight`（默认）/ `session`（旧行为）；创建失败自动回退旧行为。
+  - 评审默认走免费网关 worker 模型（`reviewViaWorker` 默认 true；可用 `reviewProvider`/`reviewModel` 覆盖，设 false 回主脑模型）。
+
 - **🪙 省 token 守卫（v0.9.5）**
   - 自动续轮提醒进发件箱时带**新鲜度校验**：目标空闲后、真正送达前重新判断状态，已推进（如任务已被验收）就丢弃 —— 不会为过期状态多烧一个整上下文回合。
   - `autoLoopCooldownMs`（默认 60000ms）限制两次自动续轮提醒最小间隔；`autoLoopMaxContinues` 默认 50/总目标。

@@ -465,7 +465,13 @@ export function apply(ctx, config = {}) {
     // v0.9.5: token guard — minimum gap between auto-loop nudges (each nudge is a full-context lead turn)
     const alc = Number(j.autoLoopCooldownMs != null ? j.autoLoopCooldownMs : (cfg.autoLoopCooldownMs != null ? cfg.autoLoopCooldownMs : 60000));
     const autoLoopCooldownMs = Number.isFinite(alc) && alc >= 0 && alc <= 3600000 ? Math.floor(alc) : 60000;
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs };
+    // v0.9.6 token saver: auto-loop starts a FRESH lightweight 大肥鱼 lead session (same model, tiny context, Ralph-style
+    // state-in-files) instead of waking the ever-growing main chat; reviews default to the free gateway worker model.
+    const loopLeadMode = (j.loopLeadMode === 'session' || cfg.loopLeadMode === 'session') ? 'session' : 'lightweight';
+    const reviewViaWorker = (j.reviewViaWorker != null ? j.reviewViaWorker !== false : (cfg.reviewViaWorker !== false));
+    const reviewProvider = (j.reviewProvider != null && String(j.reviewProvider).trim()) ? String(j.reviewProvider).trim() : (typeof cfg.reviewProvider === 'string' && cfg.reviewProvider.trim() ? cfg.reviewProvider.trim() : '');
+    const reviewModel = (j.reviewModel != null && String(j.reviewModel).trim()) ? String(j.reviewModel).trim() : (typeof cfg.reviewModel === 'string' && cfg.reviewModel.trim() ? cfg.reviewModel.trim() : '');
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -523,6 +529,14 @@ export function apply(ctx, config = {}) {
       if (!Number.isFinite(n) || n < 0 || n > 3600000) throw new Error('autoLoopCooldownMs 必须是 0-3600000 的整数');
       j.autoLoopCooldownMs = Math.floor(n);
     }
+    if (p.loopLeadMode != null) {
+      const m = String(p.loopLeadMode);
+      if (m !== 'lightweight' && m !== 'session') throw new Error("loopLeadMode 必须是 lightweight 或 session");
+      j.loopLeadMode = m;
+    }
+    if (p.reviewViaWorker != null) j.reviewViaWorker = !!p.reviewViaWorker;
+    if (p.reviewProvider != null) j.reviewProvider = String(p.reviewProvider).trim().slice(0, 200);
+    if (p.reviewModel != null) j.reviewModel = String(p.reviewModel).trim().slice(0, 200);
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
@@ -563,6 +577,7 @@ export function apply(ctx, config = {}) {
       maxContinuations: settings.maxContinuations,
       wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
       autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues, autoLoopCooldownMs: settings.autoLoopCooldownMs,
+      loopLeadMode: settings.loopLeadMode, reviewViaWorker: settings.reviewViaWorker, reviewProvider: settings.reviewProvider, reviewModel: settings.reviewModel,
       loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
       outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
       lastOutboxStats,
@@ -811,12 +826,74 @@ export function apply(ctx, config = {}) {
     if (st.lastNudgeAt) { const lastAt = Date.parse(st.lastNudgeAt); if (Number.isFinite(lastAt) && now - lastAt < (s.autoLoopCooldownMs || 0)) return; }
     // v0.9.5: the nudge is checked again at delivery time; if the state advanced meanwhile it is dropped
     const fresh = () => { try { const dd = loopNudgeDecision(); return !!(dd && dd.key === d.key); } catch { return false; } };
-    let r = null; try { r = await deliverToSession(d.leadId, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
+    // v0.9.6: start a fresh lightweight 大肥鱼 lead session (same model, tiny context) instead of waking the heavy chat.
+    let r = null;
+    if (s.loopLeadMode !== 'session') {
+      try { r = await startLightweightLead(d, fresh); } catch (e) { r = { ok: false, text: String(e?.message || e) }; }
+    }
+    if (!r || !r.ok) {
+      // fallback to the old behaviour (nudge the existing lead session), or when loopLeadMode === 'session'
+      try { r = await deliverToSession(d.leadId, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
+    }
     if (r && r.ok) {
       st.lastNudgeKey = d.key; st.lastNudgeAt = new Date().toISOString(); st.totalNudges = (st.totalNudges || 0) + 1; st.lastLeadSessionId = d.leadId;
+      if (r.lightweight && r.sid) st.lastLightweightLead = { sid: r.sid, at: new Date().toISOString(), key: d.key };
       writeLoopState(st);
-      try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key + (r.queued ? ' (queued)' : '')); } catch {}
+      try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key + (r.lightweight ? ' (lightweight lead ' + r.sid + ')' : (r.queued ? ' (queued)' : ''))); } catch {}
     }
+  }
+  // v0.9.6: fresh-context orchestrator (Ralph-loop style: state lives in files; each iteration starts with a clean
+  // small context). Same lead model (大肥鱼), so 大肥鱼 still commands the free gateway workers; only the context is new.
+  function buildLoopLeadBrief(d, sid) {
+    const g = readGoal();
+    const plan = readPlan();
+    const tasks = readAllTasks().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, 8);
+    const st = readSettings();
+    const lines = [];
+    lines.push('【大肥鱼自动续轮 · 轻量主脑】你是大肥鱼主脑（与旧主脑同一模型），这是一个全新短上下文会话；不要读旧聊天——状态都在磁盘文件里。');
+    lines.push('总目标：' + String(g.text || '').slice(0, 1200) + (g.deadline ? '（期限 ' + g.deadline + '）' : '') + (g.accept ? '\n达成标准：' + String(g.accept).slice(0, 600) : ''));
+    lines.push('当前计划：' + (plan ? (plan.id + ' / ' + (plan.title || '') + ' / 状态 ' + (plan.status || 'active') + ' / ' + JSON.stringify(planProgress(plan)) + ' / 项: ' + (plan.items || []).map((it) => it.id + ':' + it.status + (it.taskId ? '(' + it.taskId + ')' : '')).join(', ')) : '（无）'));
+    lines.push('最近任务卡（≤8）：' + (tasks.map((t) => t.id + ' ' + t.status + ' ' + String(t.title || '').slice(0, 40)).join(' | ') || '（无）'));
+    lines.push('本轮要做的事：' + d.text);
+    lines.push('规则（省 token，必须遵守）：');
+    lines.push('- 先用最少的读取确认状态：只 read D:\\HarnessWork\\engine-2060\\STATUS.md 末尾 60 行 + 必要的 task json；不要整文件读大文件，不要贴长日志/长输出。');
+    lines.push('- 尽量在**同一个回合**内做完：foreman_plan_create（沿用当前总目标，拆 1–3 个可验证小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker(task_id) 派活（卡由主控自己跑的才自己做）。');
+    lines.push('- worker 走免费网关（当前 ' + st.workerProvider + '/' + st.workerModel + '）；评审默认也走它（reviewViaWorker=' + st.reviewViaWorker + '）。');
+    lines.push('- 不要暂停/重启 8083 或改生产配置（除非卡明确要求且用户已同意）；不要 spawn 多个 worker。');
+    lines.push('- 完成后只回 ≤10 行摘要；不要调用 foreman_goal_set(clear) 除非总目标确已完成。');
+    lines.push('- 本会话 id: ' + sid + '。');
+    return lines.join('\n');
+  }
+  async function startLightweightLead(d, fresh) {
+    const s = readSettings();
+    try { if (typeof fresh === 'function' && fresh() === false) return { ok: false, text: 'stale' }; } catch {}
+    const agents0 = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+    if (!agents0 || typeof agents0.create !== 'function') return { ok: false, text: 'ctx.agents.create 不可用' };
+    let sel = null;
+    try { const ag = typeof agents0.get === 'function' ? agents0.get(d.leadId) : undefined; sel = ag && ag.model && typeof ag.model.current === 'function' ? ag.model.current() : null; } catch {}
+    if (!sel) { try { const adm = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined; sel = adm && typeof adm.currentSelection === 'function' ? adm.currentSelection() : null; } catch {} }
+    if (!sel || !sel.provider || !sel.model) return { ok: false, text: '无法确定主脑模型' };
+    if (String(sel.provider) === 'local') return { ok: false, text: 'lead 是本地模型，不需要轻量主脑' };
+    let rootCtx = ctx; try { if (typeof ctx.get === 'function') { const rr = ctx.get('root'); if (rr) rootCtx = rr; } } catch {}
+    let rootAgents = agents0; try { if (rootCtx && typeof rootCtx.get === 'function') { const a2 = rootCtx.get('agents'); if (a2 && typeof a2.create === 'function') rootAgents = a2; } } catch {}
+    const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;
+    const sid = 'session-' + crypto.randomUUID();
+    const agentOptions = { provider: sel.provider, model: sel.model, maxTokens: Number(cfg.loopLeadMaxTokens) || 8192 };
+    if (sel.reasoningEffort) agentOptions.reasoningEffort = sel.reasoningEffort;
+    const opts = { sessionId: sid, meta: { cwd: 'D:\\HarnessWork', agentPreset: 'standard', ...(d.leadId ? { parentSession: d.leadId } : {}) }, agentOptions };
+    if (presets && typeof presets.mount === 'function') opts.setup = async (agentCtx) => { await presets.mount(agentCtx, 'standard'); };
+    let handle = null;
+    try { handle = await rootAgents.create(opts); } catch (e) { return { ok: false, text: '创建轻量主脑会话失败: ' + String(e?.message || e) }; }
+    const ag = handle && handle.agent ? handle.agent : handle;
+    if (!ag || typeof ag.followup !== 'function') return { ok: false, text: '轻量主脑会话没有 followup' };
+    try {
+      const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+      const ws = reg && typeof reg.list === 'function' ? pickWorkspace(reg.list(), 'D:\\HarnessWork', d.leadId) : undefined;
+      if (ws && typeof ws.attachSession === 'function') await ws.attachSession(sid);
+    } catch {}
+    ag.followup({ role: 'user', content: [{ type: 'text', text: buildLoopLeadBrief(d, sid) }], source: { kind: 'user' }, id: crypto.randomUUID() });
+    try { ctx.logger?.info?.('bigfatfish lightweight lead session ' + sid + ' (' + sel.provider + '/' + sel.model + ') for ' + d.key); } catch {}
+    return { ok: true, lightweight: true, sid };
   }
   function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }
   function readAllTasks() {
@@ -849,6 +926,12 @@ export function apply(ctx, config = {}) {
   }
   function captureReviewer(t, exec) {
     if (t.reviewer && t.reviewer.provider && t.reviewer.model) return;
+    // v0.9.6: reviews default to the free gateway worker model (local/auto) to save the paid lead model's tokens.
+    const st = readSettings();
+    if (st.reviewViaWorker !== false) {
+      const rp = st.reviewProvider || st.workerProvider, rm = st.reviewModel || st.workerModel;
+      if (rp && rm) { t.reviewer = { provider: rp, model: rm }; return; }
+    }
     let sel = null;
     try { sel = exec && exec.agent && exec.agent.model && typeof exec.agent.model.current === 'function' ? exec.agent.model.current() : null; } catch {}
     if (!sel) { try { const adm = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined; sel = adm && typeof adm.currentSelection === 'function' ? adm.currentSelection() : null; } catch {} }
