@@ -470,10 +470,17 @@ export function apply(ctx, config = {}) {
     const loopLeadMode = (j.loopLeadMode === 'session' || cfg.loopLeadMode === 'session') ? 'session' : 'lightweight';
     const alr = Number(j.autoLoopRepeatMs != null ? j.autoLoopRepeatMs : (cfg.autoLoopRepeatMs != null ? cfg.autoLoopRepeatMs : 600000));
     const autoLoopRepeatMs = Number.isFinite(alr) && alr >= 0 && alr <= 86400000 ? Math.floor(alr) : 600000;
+    // v0.9.7: guard against "out of balance -> N lightweight lead sessions".
+    // A live lightweight lead is REUSED for later nudges; a failed one backs off, and at most
+    // autoLoopMaxLeadSessions lead sessions are created per goal (reset on goal change / autoLoop off->on).
+    const aml = Number(j.autoLoopMaxLeadSessions != null ? j.autoLoopMaxLeadSessions : (cfg.autoLoopMaxLeadSessions != null ? cfg.autoLoopMaxLeadSessions : 2));
+    const autoLoopMaxLeadSessions = Number.isInteger(aml) && aml >= 1 && aml <= 20 ? aml : 2;
+    const alb = Number(j.autoLoopLeadBackoffMs != null ? j.autoLoopLeadBackoffMs : (cfg.autoLoopLeadBackoffMs != null ? cfg.autoLoopLeadBackoffMs : 900000));
+    const autoLoopLeadBackoffMs = Number.isFinite(alb) && alb >= 1000 && alb <= 3600000 ? Math.floor(alb) : 900000;
     const reviewViaWorker = (j.reviewViaWorker != null ? j.reviewViaWorker !== false : (cfg.reviewViaWorker !== false));
     const reviewProvider = (j.reviewProvider != null && String(j.reviewProvider).trim()) ? String(j.reviewProvider).trim() : (typeof cfg.reviewProvider === 'string' && cfg.reviewProvider.trim() ? cfg.reviewProvider.trim() : '');
     const reviewModel = (j.reviewModel != null && String(j.reviewModel).trim()) ? String(j.reviewModel).trim() : (typeof cfg.reviewModel === 'string' && cfg.reviewModel.trim() ? cfg.reviewModel.trim() : '');
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, autoLoopRepeatMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel };
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, autoLoopRepeatMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel, autoLoopMaxLeadSessions, autoLoopLeadBackoffMs };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -541,12 +548,24 @@ export function apply(ctx, config = {}) {
       if (!Number.isFinite(n) || n < 0 || n > 86400000) throw new Error('autoLoopRepeatMs 必须是 0-86400000 的整数');
       j.autoLoopRepeatMs = Math.floor(n);
     }
+    if (p.autoLoopMaxLeadSessions != null) {
+      const n = Number(p.autoLoopMaxLeadSessions);
+      if (!Number.isInteger(n) || n < 1 || n > 20) throw new Error('autoLoopMaxLeadSessions 必须是 1-20 的整数');
+      j.autoLoopMaxLeadSessions = n;
+    }
+    if (p.autoLoopLeadBackoffMs != null) {
+      const n = Number(p.autoLoopLeadBackoffMs);
+      if (!Number.isFinite(n) || n < 1000 || n > 3600000) throw new Error('autoLoopLeadBackoffMs 必须是 1000-3600000 的整数');
+      j.autoLoopLeadBackoffMs = Math.floor(n);
+    }
     if (p.reviewViaWorker != null) j.reviewViaWorker = !!p.reviewViaWorker;
     if (p.reviewProvider != null) j.reviewProvider = String(p.reviewProvider).trim().slice(0, 200);
     if (p.reviewModel != null) j.reviewModel = String(p.reviewModel).trim().slice(0, 200);
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
+    // v0.9.7: re-enabling autoLoop (user clicked "自动续轮：开" or top-up recovery) resets the lead-creation guard.
+    if (p.autoLoop === true) { try { const ls = readLoopState(); if (ls.lastLightweightLead && ls.lastLightweightLead.failedAt) delete ls.lastLightweightLead.failedAt; ls.lightweightLeadsCreated = 0; writeLoopState(ls); } catch {} }
     return readSettings();
   }
   function modeLabel(mode) {
@@ -585,7 +604,8 @@ export function apply(ctx, config = {}) {
       wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
       autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues, autoLoopCooldownMs: settings.autoLoopCooldownMs,
       loopLeadMode: settings.loopLeadMode, reviewViaWorker: settings.reviewViaWorker, reviewProvider: settings.reviewProvider, reviewModel: settings.reviewModel,
-      loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
+      autoLoopRepeatMs: settings.autoLoopRepeatMs, autoLoopMaxLeadSessions: settings.autoLoopMaxLeadSessions, autoLoopLeadBackoffMs: settings.autoLoopLeadBackoffMs,
+      loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, lightweightLeadsCreated: readLoopState().lightweightLeadsCreated || 0, lastLightweightLead: readLoopState().lastLightweightLead || null, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
       outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
       lastOutboxStats,
       modes: [
@@ -840,9 +860,36 @@ export function apply(ctx, config = {}) {
     // v0.9.5: the nudge is checked again at delivery time; if the state advanced meanwhile it is dropped
     const fresh = () => { try { const dd = loopNudgeDecision(); return !!(dd && dd.key === d.key); } catch { return false; } };
     // v0.9.6: start a fresh lightweight 大肥鱼 lead session (same model, tiny context) instead of waking the heavy chat.
-    let r = null;
+    // v0.9.7: never create a new lead session for every nudge:
+    //   - reuse the live lightweight lead (st.lastLightweightLead) for later nudges to the same goal;
+    //   - if that lead failed (e.g. out of balance -> request-finish error/aborted/blocked), back off
+    //     (autoLoopLeadBackoffMs, default 15 min) before any new lead;
+    //   - cap lead sessions per goal (autoLoopMaxLeadSessions, default 2) so "no money" cannot spawn N leads.
+    let r = null; let skip = '';
     if (s.loopLeadMode !== 'session') {
-      try { r = await startLightweightLead(d, fresh); } catch (e) { r = { ok: false, text: String(e?.message || e) }; }
+      const lw = st.lastLightweightLead;
+      if (lw && lw.sid) {
+        const failedAt = lw.failedAt ? Date.parse(lw.failedAt) : NaN;
+        if (lw.failedAt && Number.isFinite(failedAt) && now - failedAt < (s.autoLoopLeadBackoffMs || 0)) {
+          skip = 'backoff';
+        } else {
+          let liveAg = null; try { const ags = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents; liveAg = ags && typeof ags.get === 'function' ? ags.get(lw.sid) : null; } catch {}
+          if (liveAg && !lw.failedAt) {
+            try { r = await deliverToSession(lw.sid, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
+            if (r && r.ok) r = { ...r, lightweight: true, sid: lw.sid, reused: true };
+          } else if (lw.failedAt && Number(st.lightweightLeadsCreated || 0) >= (s.autoLoopMaxLeadSessions || 2)) {
+            skip = 'lead-cap';
+          }
+        }
+      }
+      if (!skip && (!r || !r.ok)) {
+        try { r = await startLightweightLead(d, fresh); } catch (e) { r = { ok: false, text: String(e?.message || e) }; }
+        if (r && r.ok) st.lightweightLeadsCreated = Number(st.lightweightLeadsCreated || 0) + 1;
+      }
+    }
+    if (skip) {
+      try { ctx.logger?.info?.('bigfatfish auto-loop skip lightweight lead (' + skip + ') for ' + d.key); } catch {}
+      return;
     }
     if (!r || !r.ok) {
       // fallback to the old behaviour (nudge the existing lead session), or when loopLeadMode === 'session'
@@ -1833,6 +1880,20 @@ export function apply(ctx, config = {}) {
         let st = autoStates.get(agent);
         if (!st) { st = { streak: 0, pending: false, pendingId: 0 }; autoStates.set(agent, st); }
         const reason = payload.reason;
+        // v0.9.7: remember a failed lightweight lead (e.g. out of balance -> LLM error) so the loop backs off
+        // and caps lead creation instead of spawning N lead sessions while there is no quota.
+        try {
+          const rk = reason && reason.kind ? String(reason.kind) : '';
+          if (rk === 'error' || rk === 'aborted' || rk === 'blocked') {
+            const ls = readLoopState(); const lw = ls.lastLightweightLead;
+            if (lw && String(lw.sid) === String(agent.id || '')) {
+              const msg = String((reason && reason.failure && reason.failure.message) || (reason && reason.error && reason.error.message) || rk).slice(0, 240);
+              lw.failedAt = new Date().toISOString(); lw.failReason = msg;
+              ls.lastLightweightLead = lw; writeLoopState(ls);
+              try { ctx.logger?.warn?.('bigfatfish lightweight lead failed (' + rk + '): ' + msg + ' -> backoff ' + readSettings().autoLoopLeadBackoffMs + 'ms'); } catch {}
+            }
+          }
+        } catch {}
         if (!reason || reason.kind !== 'max-tokens') { if (!st.pending) st.streak = 0; return action; }
         if (action !== undefined) return action;
         const s = readSettings();

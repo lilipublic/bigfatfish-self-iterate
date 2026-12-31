@@ -6,6 +6,14 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.7 · 2026-12-31 — 修复没余额时轻量主脑会话狂建 N 个：复用主脑 + 失败退避 + 上限
+- 根因：v0.9.6 的自动续轮每次 nudge 都 `startLightweightLead` 新建一个会话；余额耗尽后轻量主脑回合直接 error，流程状态不变，`repeatMs` 到了又建一个新的 → 没有余额时创建 N 个主脑会话
+- 修复①：同一总目标下**复用存活的 `lastLightweightLead` 会话**（后续 nudge 直接 followup 给它，不再新建）；只有该会话不在内存/已失败才考虑新建
+- 修复②：`agent/request-finish` 发现轻量主脑以 `error` / `aborted` / `blocked` 结束时，把 `failedAt+failReason` 写进 `loop-state.json`；之后 `autoLoopLeadBackoffMs`（默认 15 分钟）内不再新建/提醒
+- 修复③：每个总目标最多创建 `autoLoopMaxLeadSessions`（默认 2）个轻量主脑；达到上限后跳过并只记日志。改目标（goalStamp 变化）或把「自动续轮」关→开一次（恢复余额后）会重置计数
+- 新增设置 `autoLoopMaxLeadSessions`（1-20，默认 2）、`autoLoopLeadBackoffMs`（1000-3600000，默认 900000）；state API 暴露 `lightweightLeadsCreated` / `lastLightweightLead` / `autoLoopRepeatMs`
+- 测试：`node --check` 通过；`test/loop.mjs`、`test/coalesce.mjs`、`test/smoke.mjs` 全 PASS
+
 ## v0.9.6 · 2026-12-30 — 轻量主脑会话（Ralph 式 fresh context）+ 评审默认走免费网关
 - 自动续轮触发时不再唤醒旧长会话：插件用同一大肥鱼模型（读取 lead 的 provider/model）新建一个短上下文会话（挂到工作区），只喂总目标 + 计划/任务摘要 + 本轮指令 + 省 token 规则（几 KB）；旧主脑会话不再被 nudge，避免每轮重放几百万 token 历史
 - `loopLeadMode`: `lightweight`（默认）| `session`（旧行为）；创建失败/无法确定主脑模型时自动回退；`loop-state.json` 记录 `lastLightweightLead`

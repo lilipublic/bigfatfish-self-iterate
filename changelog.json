@@ -7,6 +7,19 @@
   },
   "entries": [
     {
+      "version": "0.9.7",
+      "date": "2026-12-31",
+      "title": "修复没余额时轻量主脑会话狂建 N 个：复用主脑 + 失败退避 + 上限",
+      "items": [
+        "根因：v0.9.6 的自动续轮每次 nudge 都 startLightweightLead 新建一个会话；余额耗尽后轻量主脑回合直接 error，流程状态不变，repeatMs 到了又建一个新的 → 没有余额时创建 N 个主脑会话",
+        "修复①：同一总目标下复用存活的 lastLightweightLead 会话（后续 nudge 直接 followup 给它，不再新建）；只有该会话不在内存/已失败才考虑新建",
+        "修复②：agent/request-finish 发现轻量主脑以 error / aborted / blocked 结束时，把 failedAt+failReason 写进 loop-state；之后 autoLoopLeadBackoffMs（默认 15 分钟）内不再新建/提醒",
+        "修复③：每个总目标最多创建 autoLoopMaxLeadSessions（默认 2）个轻量主脑；达到上限后跳过并只记日志（不再 N 个）。改目标（goalStamp 变化）或把「自动续轮」关→开一次（恢复余额后）会重置计数",
+        "新增设置 autoLoopMaxLeadSessions（1-20，默认 2）、autoLoopLeadBackoffMs（1000-3600000，默认 900000）；state API 暴露 lightweightLeadsCreated / lastLightweightLead / autoLoopRepeatMs",
+        "测试：node --check 通过；test/loop.mjs、test/coalesce.mjs、test/smoke.mjs 全 PASS"
+      ]
+    },
+    {
       "version": "0.9.6",
       "date": "2026-12-30",
       "title": "轻量主脑会话（Ralph 式 fresh context）+ 评审默认走免费网关",
