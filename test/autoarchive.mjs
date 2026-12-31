@@ -32,10 +32,10 @@ check('2 result text mentions auto archive', r.ok && String(r.text).includes('è‡
 let tj = JSON.parse(fs.readFileSync(path.join(root, 'tasks', 'T20261231-0001-aaaa.json'), 'utf8'));
 check('3 history contains auto-archive', (tj.history || []).some((h) => String(h.note || '').includes('auto-archive ' + workerId)));
 
-// 4 rejected -> auto archive
+// 4 rejected -> NOT archived (v0.9.9: the lead may nudge the same worker for rework; only accepted archives)
 state.archived = []; mkTask('T20261231-0001-bbbb', 'Worker fresh ' + workerId + ' (local/auto)', 'reported');
 r = await call('T20261231-0001-bbbb', 'rejected', 'not good');
-check('4 rejected -> archiveSession(worker)', r.ok && state.archived.length === 1 && state.archived[0] === workerId);
+check('4 rejected -> not archived (rework keeps worker visible)', r.ok && state.archived.length === 0);
 
 // 5 task without worker session -> no archive, no crash
 state.archived = []; mkTask('T20261231-0001-cccc', '', 'reported');

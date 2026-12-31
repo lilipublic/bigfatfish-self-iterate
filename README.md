@@ -8,6 +8,10 @@
 
 ## 功能
 
+- **🛠 v0.9.9 可靠性**
+  - 自动归档只在 `accepted` 时触发（`rejected` 不归档，主脑可能让原 worker 返工）。
+  - 任务 `reported`/`blocked` 唤醒主脑时，主脑不在内存会自动 resume（不再静默丢唤醒、等 2 分钟兜底）。
+
 - **🗂 自动归档（v0.9.8）**
   - 任务被 `accepted` / `rejected` 后，插件自动把该卡的 worker 会话归档（`workspaceRegistry.archiveSession`，只归档插件 spawn 的 `task.worker`，不碰主脑/用户会话）；worker 还在收尾时自动 cancel 后重试一次。
   - 设置页「自动归档：开/关」；`settings.json` 的 `autoArchiveWorker` 可关。

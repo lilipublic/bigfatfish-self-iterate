@@ -1,6 +1,6 @@
 {
   "name": "@lilipublic/bigfatfish-self-iterate",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "private": true,
   "type": "module",
   "description": "大肥鱼 · 自我迭代：主脑指挥千问或同模型子代理的 DSH 插件 — 任务卡、验收门、自动续写、成本表与设置页看板。",

@@ -1264,7 +1264,7 @@ export function apply(ctx, config = {}) {
           saveTask(root, t, readGoal());
           // v0.9.8: auto-archive the worker session once the task is accepted/rejected (no manual step needed)
           let archiveNote = '';
-          if ((t.status === 'accepted' || t.status === 'rejected') && t.status !== prevStatus) {
+          if (t.status === 'accepted' && t.status !== prevStatus) {
             try {
               const ar = await autoArchiveWorkerForTask(t);
               if (ar.archived) {
@@ -1288,16 +1288,13 @@ export function apply(ctx, config = {}) {
           const planNote = planNoteOf(planAdv);
           try {
             if (readEnabled() && (t.status === 'reported' || t.status === 'blocked') && t.leadSessionId && callerId !== String(t.leadSessionId)) {
-              const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
-              const lead = ag && typeof ag.get === 'function' ? ag.get(t.leadSessionId) : undefined;
-              if (lead && typeof lead.followup === 'function') {
-                const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
-                const gw = readGoal();
-                const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
-                const wakeText = '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → 下一张卡（验收 accepted/rejected 后插件会自动归档 worker，无需手动 foreman_archive_worker）。' + gNote + reviewNote + planNote;
-                // v0.9.3: go through the outbox -> merged with other waiting messages into ONE followup/turn
-                void deliverToSession(t.leadSessionId, wakeText, 'wake:' + t.id + ':' + t.status).catch(() => {});
-              }
+              const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
+              const gw = readGoal();
+              const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
+              const wakeText = '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → 下一张卡（验收 accepted 后插件会自动归档 worker，无需手动 foreman_archive_worker）。' + gNote + reviewNote + planNote;
+              // v0.9.9: don't require the lead agent to be in memory — deliverToSession -> resolveAgent resumes it if needed
+              // (before this, a reported wake was skipped when the lead was unloaded and the lead only woke via the 2-min loop fallback)
+              void deliverToSession(t.leadSessionId, wakeText, 'wake:' + t.id + ':' + t.status).catch(() => {});
             }
           } catch {}
           try { void loopTick(); } catch {}

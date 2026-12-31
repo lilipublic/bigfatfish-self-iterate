@@ -6,6 +6,11 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.9 · 2026-12-31 — 自动归档只在 accepted 时触发；reported 唤醒可 resume 主脑
+- autoArchiveWorker 只在任务 `accepted`（最终验收通过）时归档 worker；`rejected` 不归档——主脑可能 nudge 同一个 worker 返工（实测 D3.10-25 被 rejected 后轻量主脑立刻 nudge 了原 worker）
+- reported/blocked 的自动唤醒改为直接 `deliverToSession` → `resolveAgent`（主脑不在内存时自动 resume）；之前要求 `agents.get(lead)` 存在才唤醒，主脑被卸载后只能等 loop 的 2 分钟兜底（实测 D3.10-25 reported 后主脑 3 分半才被唤醒）
+- `test/wakeup.mjs` 新增（reported 时 lead 不在内存 → resume 成功并收到唤醒文本）；`test/autoarchive.mjs` 更新（rejected 不归档）；全部测试通过
+
 ## v0.9.8 · 2026-12-31 — 验收/退回后自动归档 worker 会话
 - `foreman_task_update` 把任务设为 accepted/rejected 后，自动 `workspaceRegistry.archiveSession` 归档该卡记录的 worker 会话（只归档 `task.worker` 里由插件 spawn 的会话，不碰主脑/用户会话）；返回文本显示“自动归档 worker: session-…”，写入任务 history
 - 若 worker 仍在收尾（active turn）：先 cancel 该 worker 当前 turn，等 600ms 重试一次归档；仍失败如实提示（可手动 `foreman_archive_worker` 重试）

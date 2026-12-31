@@ -7,6 +7,16 @@
   },
   "entries": [
     {
+      "version": "0.9.9",
+      "date": "2026-12-31",
+      "title": "自动归档只在 accepted 时触发；reported 唤醒不再要求主脑在内存（可 resume）",
+      "items": [
+        "autoArchiveWorker 只在任务 accepted（最终验收通过）时归档 worker；rejected 不归档——主脑可能 nudge 同一个 worker 返工（实测 D3.10-25 被 rejected 后轻量主脑立刻 nudge 了原 worker）",
+        "reported/blocked 的自动唤醒改为直接 deliverToSession → resolveAgent（主脑不在内存时自动 resume）；之前要求 agents.get(lead) 存在才唤醒，主脑被卸载后只能等 loop 的 2 分钟兜底（实测 D3.10-25 reported 后主脑 3 分半才被唤醒）",
+        "test/wakeup.mjs 新增：reported 时 lead 不在内存 → resume 成功并收到唤醒文本；test/autoarchive.mjs 更新（rejected 不归档）；全部测试通过"
+      ]
+    },
+    {
       "version": "0.9.8",
       "date": "2026-12-31",
       "title": "验收/退回后自动归档 worker 会话（不再需要手动 foreman_archive_worker）",
