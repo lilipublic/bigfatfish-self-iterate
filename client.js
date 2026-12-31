@@ -205,6 +205,10 @@ window.__ModuleLoader__.load({
             style: ui.btn,
             onClick: () => patchSettings({ wakeupMerge: !state.wakeupMerge }), disabled: busy,
           }, '消息合并：' + (state.wakeupMerge ? '开' : '关')),
+          h('button', {
+            style: ui.btn,
+            onClick: () => patchSettings({ autoArchiveWorker: !state.autoArchiveWorker }), disabled: busy,
+          }, '自动归档：' + (state.autoArchiveWorker ? '开' : '关')),
           h('input', {
             type: 'number', min: 1, max: 20, key: 'wmt-' + state.wakeupMergeThreshold, defaultValue: state.wakeupMergeThreshold,
             title: '积压多少条消息就自动合并成一条（1-20，默认 2）', disabled: busy || !state.wakeupMerge,

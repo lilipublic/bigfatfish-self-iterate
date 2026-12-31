@@ -480,7 +480,8 @@ export function apply(ctx, config = {}) {
     const reviewViaWorker = (j.reviewViaWorker != null ? j.reviewViaWorker !== false : (cfg.reviewViaWorker !== false));
     const reviewProvider = (j.reviewProvider != null && String(j.reviewProvider).trim()) ? String(j.reviewProvider).trim() : (typeof cfg.reviewProvider === 'string' && cfg.reviewProvider.trim() ? cfg.reviewProvider.trim() : '');
     const reviewModel = (j.reviewModel != null && String(j.reviewModel).trim()) ? String(j.reviewModel).trim() : (typeof cfg.reviewModel === 'string' && cfg.reviewModel.trim() ? cfg.reviewModel.trim() : '');
-    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, autoLoopRepeatMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel, autoLoopMaxLeadSessions, autoLoopLeadBackoffMs };
+    const autoArchiveWorker = (j.autoArchiveWorker != null ? j.autoArchiveWorker !== false : (cfg.autoArchiveWorker !== false));
+    return { mode, enabled, autoContinue, maxContinuations, continuePrompt: cp, workerProvider: wp, workerModel: wm, wakeupMerge, wakeupMergeThreshold, wakeupMergeWindowMs, autoLoop, autoLoopIntervalMs, autoLoopGraceMs, autoLoopMaxContinues, autoLoopCooldownMs, autoLoopRepeatMs, loopLeadMode, reviewViaWorker, reviewProvider, reviewModel, autoLoopMaxLeadSessions, autoLoopLeadBackoffMs, autoArchiveWorker };
   }
   function readEnabled() { return readSettings().enabled; }
   async function writeSettings(patch) {
@@ -561,6 +562,7 @@ export function apply(ctx, config = {}) {
     if (p.reviewViaWorker != null) j.reviewViaWorker = !!p.reviewViaWorker;
     if (p.reviewProvider != null) j.reviewProvider = String(p.reviewProvider).trim().slice(0, 200);
     if (p.reviewModel != null) j.reviewModel = String(p.reviewModel).trim().slice(0, 200);
+    if (p.autoArchiveWorker != null) j.autoArchiveWorker = !!p.autoArchiveWorker;
     j.updatedAt = new Date().toISOString();
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify(j, null, 2) + '\n', 'utf8');
@@ -604,7 +606,7 @@ export function apply(ctx, config = {}) {
       wakeupMerge: settings.wakeupMerge, wakeupMergeThreshold: settings.wakeupMergeThreshold, wakeupMergeWindowMs: settings.wakeupMergeWindowMs,
       autoLoop: settings.autoLoop, autoLoopIntervalMs: settings.autoLoopIntervalMs, autoLoopGraceMs: settings.autoLoopGraceMs, autoLoopMaxContinues: settings.autoLoopMaxContinues, autoLoopCooldownMs: settings.autoLoopCooldownMs,
       loopLeadMode: settings.loopLeadMode, reviewViaWorker: settings.reviewViaWorker, reviewProvider: settings.reviewProvider, reviewModel: settings.reviewModel,
-      autoLoopRepeatMs: settings.autoLoopRepeatMs, autoLoopMaxLeadSessions: settings.autoLoopMaxLeadSessions, autoLoopLeadBackoffMs: settings.autoLoopLeadBackoffMs,
+      autoLoopRepeatMs: settings.autoLoopRepeatMs, autoLoopMaxLeadSessions: settings.autoLoopMaxLeadSessions, autoLoopLeadBackoffMs: settings.autoLoopLeadBackoffMs, autoArchiveWorker: settings.autoArchiveWorker,
       loop: { lastNudgeKey: readLoopState().lastNudgeKey || '', lastNudgeAt: readLoopState().lastNudgeAt || '', totalNudges: readLoopState().totalNudges || 0, lightweightLeadsCreated: readLoopState().lightweightLeadsCreated || 0, lastLightweightLead: readLoopState().lastLightweightLead || null, candidateKey: loopWatch.candidateKey || '', candidateSince: loopWatch.candidateSince || 0 },
       outbox: [...outbox.entries()].map(([sid, b]) => ({ sid, pending: b.items.length, flushing: !!b.running })),
       lastOutboxStats,
@@ -956,6 +958,37 @@ export function apply(ctx, config = {}) {
     return { ok: true, lightweight: true, sid };
   }
   function sidOfTask(t) { return (String((t && t.worker) || '').match(/session-[0-9a-f-]{36}/) || [''])[0]; }
+  // v0.9.8: auto-archive the worker session when its task reaches a terminal status (accepted / rejected).
+  // Only the session recorded in task.worker (spawned by this plugin) is archived — never the lead or a user chat.
+  async function autoArchiveWorkerForTask(t) {
+    let s = {};
+    try { s = readSettings(); } catch {}
+    if (s.autoArchiveWorker === false) return { archived: false, skipped: 'disabled' };
+    const wid = sidOfTask(t);
+    if (!wid) return { archived: false, skipped: 'no-worker-id' };
+    if (wid === String(t.leadSessionId || '')) return { archived: false, skipped: 'same-as-lead' };
+    const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+    if (!reg || typeof reg.archiveSession !== 'function') return { archived: false, skipped: 'no-workspaceRegistry', sid: wid };
+    try {
+      await reg.archiveSession(wid);
+      return { archived: true, sid: wid };
+    } catch (e) {
+      const msg0 = String((e && e.message) || e);
+      if (/active/i.test(msg0)) {
+        // the worker turn may still be finishing: cancel it (own worker only), wait briefly, retry once
+        try {
+          const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+          const h = ag && typeof ag.get === 'function' ? ag.get(wid) : null;
+          const target = h && (typeof h.cancel === 'function' ? h : (h.agent && typeof h.agent.cancel === 'function' ? h.agent : null));
+          if (target) target.cancel({ kind: 'user' });
+        } catch {}
+        await new Promise((r) => { setTimeout(r, 600); });
+        try { await reg.archiveSession(wid); return { archived: true, sid: wid, afterCancel: true }; }
+        catch (e2) { return { archived: false, sid: wid, error: String((e2 && e2.message) || e2).slice(0, 300) }; }
+      }
+      return { archived: false, sid: wid, error: msg0.slice(0, 300) };
+    }
+  }
   function readAllTasks() {
     const dir = path.join(root, 'tasks'); const out = [];
     try { for (const f of fs.readdirSync(dir)) { if (!f.endsWith('.json')) continue; try { out.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))); } catch {} } } catch {}
@@ -1229,6 +1262,20 @@ export function apply(ctx, config = {}) {
           if (t.status === 'rejected' && !String(t.evidence || t.note || '').trim()) throw new Error('退回必须给 evidence 或 note：哪条验收线没过');
           (t.history ||= []).push({ at: now, status: t.status, evidence: args.evidence || undefined, note: args.note || undefined });
           saveTask(root, t, readGoal());
+          // v0.9.8: auto-archive the worker session once the task is accepted/rejected (no manual step needed)
+          let archiveNote = '';
+          if ((t.status === 'accepted' || t.status === 'rejected') && t.status !== prevStatus) {
+            try {
+              const ar = await autoArchiveWorkerForTask(t);
+              if (ar.archived) {
+                archiveNote = '\n自动归档 worker: ' + ar.sid + (ar.afterCancel ? '（先中止了仍在收尾的 turn 再归档）' : '');
+                (t.history ||= []).push({ at: new Date().toISOString(), status: t.status, note: 'auto-archive ' + ar.sid });
+                saveTask(root, t, readGoal());
+              } else if (ar.error) {
+                archiveNote = '\n自动归档 worker 失败（' + (ar.sid || '') + '）: ' + ar.error + '（可手动 foreman_archive_worker 重试）';
+              }
+            } catch (e) { archiveNote = '\n自动归档 worker 异常: ' + String((e && e.message) || e).slice(0, 200); }
+          }
           let reviewNote = '';
           if (t.status === 'reported' && t.requiresReview && t.isolation) {
             try {
@@ -1247,14 +1294,14 @@ export function apply(ctx, config = {}) {
                 const wid = (String(t.worker || '').match(/session-[0-9a-f-]{36}/) || [''])[0];
                 const gw = readGoal();
                 const gNote = gw.text ? ('\n当前自我迭代总目标: ' + String(gw.text).slice(0, 800) + (gw.deadline ? ('（期限 ' + gw.deadline + '）') : '') + '\n请对照总目标验收，并决定下一张卡。') : '';
-                const wakeText = '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker(session_id=' + (wid || '?') + ') → 下一张卡。' + gNote + reviewNote + planNote;
+                const wakeText = '【大肥鱼自动唤醒】任务卡 ' + t.id + ' → ' + t.status + '。\n证据: ' + String(t.evidence || '（无）').slice(0, 1500) + '\n请验收：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → 下一张卡（验收 accepted/rejected 后插件会自动归档 worker，无需手动 foreman_archive_worker）。' + gNote + reviewNote + planNote;
                 // v0.9.3: go through the outbox -> merged with other waiting messages into ONE followup/turn
                 void deliverToSession(t.leadSessionId, wakeText, 'wake:' + t.id + ':' + t.status).catch(() => {});
               }
             }
           } catch {}
           try { void loopTick(); } catch {}
-          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + reviewNote + planNote + mergeNote };
+          return { ok: true, text: '已更新 ' + t.id + ' → [' + t.status + ']\n证据: ' + (t.evidence || '（无）') + '\n备注: ' + (t.note || '（无）') + '\n文件: ' + path.join(root, 'tasks', t.id + '.md') + archiveNote + reviewNote + planNote + mergeNote };
         } catch (e) { return { ok: false, text: 'foreman_task_update 失败: ' + String(e.message || e) }; }
       },
     },

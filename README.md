@@ -8,6 +8,10 @@
 
 ## 功能
 
+- **🗂 自动归档（v0.9.8）**
+  - 任务被 `accepted` / `rejected` 后，插件自动把该卡的 worker 会话归档（`workspaceRegistry.archiveSession`，只归档插件 spawn 的 `task.worker`，不碰主脑/用户会话）；worker 还在收尾时自动 cancel 后重试一次。
+  - 设置页「自动归档：开/关」；`settings.json` 的 `autoArchiveWorker` 可关。
+
 - **🛡 轻量主脑保护（v0.9.7）**
   - 同一总目标复用存活的轻量主脑会话，不再每次提醒都新建；轻量主脑失败（如余额耗尽 error/aborted）后按 `autoLoopLeadBackoffMs`（默认 15 分钟）退避；每个总目标最多创建 `autoLoopMaxLeadSessions`（默认 2）个轻量主脑，达到上限即停并记日志。把「自动续轮」关→开一次可重置计数（恢复余额后）。
 

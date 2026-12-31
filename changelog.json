@@ -7,6 +7,18 @@
   },
   "entries": [
     {
+      "version": "0.9.8",
+      "date": "2026-12-31",
+      "title": "验收/退回后自动归档 worker 会话（不再需要手动 foreman_archive_worker）",
+      "items": [
+        "foreman_task_update 把任务设为 accepted 或 rejected 后，自动调用 workspaceRegistry.archiveSession 归档该卡记录的 worker 会话（只归档 task.worker 里由插件 spawn 的会话，绝不碰主脑/用户会话）；结果显示“自动归档 worker: session-…”并写入任务 history",
+        "若 worker 仍在收尾（WorkspaceActiveSessionError active turn）：先 cancel 该 worker 的当前 turn，等 600ms 重试一次归档；仍失败则如实提示（可手动 foreman_archive_worker 重试）",
+        "新设置 autoArchiveWorker（默认开），设置页新增「自动归档：开/关」按钮；auto-archive 只发生在 accepted/rejected（reported 不归档）",
+        "test/autoarchive.mjs 10 项全 PASS：accepted 归档 / rejected 归档 / 无 worker id 不归档 / worker==lead 绝不归档 / active 先 cancel 再归档 / 关闭设置不归档 / 无 registry 不崩 / reported 不归档；loop/coalesce/smoke/lead-guard 也全过",
+        "提醒文案更新：验收后无需再手动 foreman_archive_worker"
+      ]
+    },
+    {
       "version": "0.9.7",
       "date": "2026-12-31",
       "title": "修复没余额时轻量主脑会话狂建 N 个：复用主脑 + 失败退避 + 上限",

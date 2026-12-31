@@ -6,6 +6,13 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.8 · 2026-12-31 — 验收/退回后自动归档 worker 会话
+- `foreman_task_update` 把任务设为 accepted/rejected 后，自动 `workspaceRegistry.archiveSession` 归档该卡记录的 worker 会话（只归档 `task.worker` 里由插件 spawn 的会话，不碰主脑/用户会话）；返回文本显示“自动归档 worker: session-…”，写入任务 history
+- 若 worker 仍在收尾（active turn）：先 cancel 该 worker 当前 turn，等 600ms 重试一次归档；仍失败如实提示（可手动 `foreman_archive_worker` 重试）
+- 新设置 `autoArchiveWorker`（默认开），设置页新增「自动归档：开/关」按钮；只在 accepted/rejected 时归档（reported 不归档）
+- `test/autoarchive.mjs` 10 项全 PASS（accepted/rejected 归档、无 worker id、worker==lead 不归档、active 先 cancel 再归档、关闭设置、无 registry、reported 不归档）；`loop/coalesce/smoke/lead-guard` 也全过
+- 提醒文案更新：验收后无需再手动 `foreman_archive_worker`
+
 ## v0.9.7 · 2026-12-31 — 修复没余额时轻量主脑会话狂建 N 个：复用主脑 + 失败退避 + 上限
 - 根因：v0.9.6 的自动续轮每次 nudge 都 `startLightweightLead` 新建一个会话；余额耗尽后轻量主脑回合直接 error，流程状态不变，`repeatMs` 到了又建一个新的 → 没有余额时创建 N 个主脑会话
 - 修复①：同一总目标下**复用存活的 `lastLightweightLead` 会话**（后续 nudge 直接 followup 给它，不再新建）；只有该会话不在内存/已失败才考虑新建
