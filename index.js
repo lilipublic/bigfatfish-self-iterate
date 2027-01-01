@@ -956,7 +956,7 @@ export function apply(ctx, config = {}) {
     lines.push('- 尽量在**同一个回合**内做完：foreman_plan_create（沿用当前总目标，拆 1–3 个可验证小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker(task_id) 派活（卡由主控自己跑的才自己做）。');
     lines.push('- worker 走免费网关（当前 ' + st.workerProvider + '/' + st.workerModel + '）；评审默认也走它（reviewViaWorker=' + st.reviewViaWorker + '）。');
   lines.push('- 不要暂停/重启 8083 或改生产配置（除非卡明确要求且用户已同意）；不要 spawn 多个 worker。');
-  lines.push('- 实验设计（用户 2027-01-01 定，v0.9.14 更新）：**不设轮次上限**——所有能试的候选都要试（方案给的 3–5 个 + 主控按 KVMem 参数补的组合，全部都测；不要只试 2 个，也不要停在 8 轮）；同一配置重复测只估噪声（±3% 内判无差异），不同候选各测一轮；每候选 m400 3×400（warm 一次不计）取中位，比现基线高 >3% 才复测一轮确认；过了再测 128K/256K needle + 28 题质量门；每轮停 8083 ≤5 分钟并立即恢复，恢复失败/同类 3 次失败/构建不可修复才停；只记候选不改生产。');
+  lines.push('- 实验设计（用户 2027-01-01 定，v0.9.15 更新）：**不要只做 A/B 轮测试——把所有能测试的方案都试了**。A/B 只是方法，不是范围；不设轮次上限（不是 2 轮、不是 8 轮）。要穷举列出并逐个测：KVMem 全部可调组合（budget/reserve/host-mib/sessions/BlockTokens/QueryMaxTokens/query-scorer/LRFU/KvType q5_0/q8_0/rk4v4/disk/hydrate/prefix anchor）、poly18/poly19 × 原生/BasinKV/KVMem 引擎、MoE-Turbo 实测、#1493/#1494 sm75 内核移植构建、UD3.5 适配、engram/UD 量化档等；每个方案只动一个变量、先 m400 3×400（warm 不计）取中位筛、>现基线 3% 复测确认，再 128K/256K needle + 28 题质量门；负结果也写 ledger；每轮停 8083 ≤5 分钟并立即恢复；只有恢复失败/同类 3 次失败/构建不可修复才停；只记候选不改生产。');
   lines.push('- 长上下文注意分散：只认磁盘状态（STATUS/plan/tasks/loop-state），不要凭本会话记忆；本会话若已长，直接读文件确认，别大段复述日志。');
   lines.push('- 完成后只回 ≤10 行摘要；不要调用 foreman_goal_set(clear) 除非总目标确已完成。');
     lines.push('- 严禁停工：不得修改 D:\\HarnessWork\\foreman\\settings.json 或调用 /bigfatfish/api/settings 关闭 autoLoop / enabled，不得停止插件或自动续轮。若某一步需要用户批准（暂停 8083/动生产配置），把待批事项写进给你的摘要，并继续推进不需要批准的下一件事（只读审计/方案/建卡）；不得以“等用户决定”为由停工。');

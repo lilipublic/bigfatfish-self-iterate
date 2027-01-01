@@ -6,6 +6,12 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.15 · 2027-01-02 — 实验规范再收紧：不要只做 A/B 轮测试——把所有能测试的方案都试了（穷举全部可测方案，不设轮次上限）
+- 用户：不要只做 A/B 轮测试，要把所有能测试的方案都试了——这是当前 bug 所在。
+- brief 实验设计改为：A/B 只是方法不是范围；不设轮次上限；穷举列出并逐个测：KVMem 全部可调组合（budget/reserve/host-mib/sessions/BlockTokens/QueryMaxTokens/query-scorer/LRFU/KvType q5_0/q8_0/rk4v4/disk/hydrate/prefix anchor）、poly18/poly19 × 原生/BasinKV/KVMem 引擎、MoE-Turbo 实测、#1493/#1494 sm75 内核移植构建、UD3.5 适配、engram/UD 量化档等。
+- 每个方案单变量、先 m400 3×400（warm 不计）取中位筛，>现基线 3% 复测确认，再 128K/256K needle + 28 题质量门；负结果也写 ledger；每轮停 8083 ≤5 分钟并立即恢复；只有恢复失败/同类 3 次失败/构建不可修复才停；只记候选不改生产。
+- engine-2060/STATUS.md 夜间队列同步注明：全部可测方案都要试，不只候选 C1–C5 或 A/B。
+
 ## v0.9.14 · 2027-01-01 — 轻量主脑上下文轮换（防长上下文注意分散）+ 实验候选不设轮次上限（全部要试）
 - 用户 2027-01-01 晚：① AI 长上下文注意分散要解决；② 实验不设轮次上限（不是“最多 8 轮”）——所有能试的候选都要试。
 - 轻量主脑上下文轮换：每 8 次 nudge（autoLoopLeadRotateNudges，默认 8）先把旧轻量主脑归档，再起一个全新短上下文轻量主脑（状态都在 STATUS/plan/tasks 磁盘文件里）；loop-state 记 lastLightweightLead.nudges。
