@@ -6,6 +6,12 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.13 · 2027-01-01 — 轻量主脑 brief 写入「扫全候选 + 复测确认」实验规范（不再只试 2 个候选就下结论）
+- 用户 2027-01-01 定：找最优配置要扫全候选（3–5 个都测，不要只试 2 个）+ 复测确认。
+- 同一配置重复测只估噪声（±3% 内判无差异）；每候选 m400 3×400（warm 不计）取中位，须比现基线高 >3% 才复测一轮确认；过了再测 128K/256K needle + 28 题质量门。
+- 每轮停 8083 ≤5 分钟并立即恢复，恢复失败即停；只记候选、不改生产配置。
+- 只改 buildLoopLeadBrief 文案 + 版本文档；无行为/接口变化。
+
 ## v0.9.12 · 2027-01-01 — 轻量主脑模型回退：DSH 默认/lead 模型切到 local/Auto 时仍用 deepseek-account/deepseek-flash，不再因“lead 是本地模型/无法确定主脑模型”放弃新建（导致只回退去 nudged 归档的旧 lead）
 - v0.9.11 复核：48 个旧轻量主脑已全部归档（leads-archive-done.json 48/48，侧栏清理）；但新建轻量主脑因 sel.provider=local 返回 ok:false → 回退 deliverToSession(旧 leadId) 后卡住。
 - 修复：startLightweightLead 在 sel 缺失或 provider=local 时，回退到 cfg.loopLeadProvider||deepseek-account / cfg.loopLeadModel||deepseek-flash。
