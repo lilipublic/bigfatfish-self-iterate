@@ -959,8 +959,11 @@ export function apply(ctx, config = {}) {
     let sel = null;
     try { const ag = typeof agents0.get === 'function' ? agents0.get(d.leadId) : undefined; sel = ag && ag.model && typeof ag.model.current === 'function' ? ag.model.current() : null; } catch {}
     if (!sel) { try { const adm = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined; sel = adm && typeof adm.currentSelection === 'function' ? adm.currentSelection() : null; } catch {} }
-    if (!sel || !sel.provider || !sel.model) return { ok: false, text: '无法确定主脑模型' };
-    if (String(sel.provider) === 'local') return { ok: false, text: 'lead 是本地模型，不需要轻量主脑' };
+    // v0.9.12: the default/lead model may be switched to a local/Auto model in DSH; the lightweight lead must
+    // still be 大肥鱼 (DeepSeek cloud). Fall back to the DeepSeek account model instead of giving up.
+    if (!sel || !sel.provider || !sel.model || String(sel.provider) === 'local') {
+      sel = { provider: String(cfg.loopLeadProvider || 'deepseek-account'), model: String(cfg.loopLeadModel || 'deepseek-flash') };
+    }
     let rootCtx = ctx; try { if (typeof ctx.get === 'function') { const rr = ctx.get('root'); if (rr) rootCtx = rr; } } catch {}
     let rootAgents = agents0; try { if (rootCtx && typeof rootCtx.get === 'function') { const a2 = rootCtx.get('agents'); if (a2 && typeof a2.create === 'function') rootAgents = a2; } } catch {}
     const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined;

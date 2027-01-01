@@ -6,6 +6,11 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.12 · 2027-01-01 — 轻量主脑模型回退：DSH 默认/lead 模型切到 local/Auto 时仍用 deepseek-account/deepseek-flash，不再因“lead 是本地模型/无法确定主脑模型”放弃新建（导致只回退去 nudged 归档的旧 lead）
+- v0.9.11 复核：48 个旧轻量主脑已全部归档（leads-archive-done.json 48/48，侧栏清理）；但新建轻量主脑因 sel.provider=local 返回 ok:false → 回退 deliverToSession(旧 leadId) 后卡住。
+- 修复：startLightweightLead 在 sel 缺失或 provider=local 时，回退到 cfg.loopLeadProvider||deepseek-account / cfg.loopLeadModel||deepseek-flash。
+- 未变：deliverToSession 复用旧主脑、替换前归档旧主脑、pending 清理驱动。
+
 ## v0.9.11 · 2027-01-01 — 修轻量主脑会话越堆越多（侧栏 49 个「大肥鱼自动续轮 · 轻量主脑」）：已存在就 resume 复用，不再新建；换新主脑前自动归档旧的；一次性清理历史 49 个轻量主脑会话
 - 根因 1（v0.9.7–0.9.10）：loopTick 只在 agents.get(leadSid) 活着时才复用轻量主脑；DSH 重启/空闲回收后 agents.get 返回 null → 直接 startLightweightLead 新建一个会话 → 侧栏堆出 49 个「【大肥鱼自动续轮 · 轻量主脑】」。
 - 根因 2：轻量主脑失败（failedAt）后，lightweightLeadsCreated ≥ autoLoopMaxLeadSessions（默认 2）就永久 skip=lead-cap，循环卡死不再干活，直到改目标或手动关开 autoLoop。
