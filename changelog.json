@@ -1,5 +1,15 @@
 [
  {
+  "version": "0.9.17",
+  "date": "2027-01-02",
+  "title": "修「worker 卡死后重置卡再 spawn 被拒」：setupIsolation 复用已有的任务 worktree/分支，不再报 worktree 目录已存在",
+  "items": [
+   "实测发现（读轻量主脑 session a6a0f542 tail）：worker d1eae977 卡死、主控把卡重置为 created 后，loop 已在 00:27:32 nudged 主脑，但主脑调用 foreman_spawn_worker 时 setupIsolation 报「worktree 目录已存在: ...\\worktrees\\T20270101-2316-af6e」→ 无法重派，主脑回合结束空转。",
+   "修复：setupIsolation 发现任务 worktree 已存在且分支 refs/heads/foreman/<taskId> 存在时，直接复用（更新 t.isolation 的 repo/branch/worktreePath 并返回 ok），新 worker 继续在同一个 worktree/分支上干；只有目录存在但分支不存在才报错。",
+   "配合 v0.9.16 的「dispatched 但 worker >10min 无活动 → stale nudge」：以后 worker 卡死时，主脑收到提醒 → 重置卡 → 重派，不再被 worktree 已存在挡住。"
+  ]
+ },
+ {
   "version": "0.9.16",
   "date": "2027-01-02",
   "title": "修自动续轮空转（千问 1 小时不干活）：新增「卡在 dispatched 但 worker 已死/无活动」检测（>10min 提醒主脑重置卡/重派）",

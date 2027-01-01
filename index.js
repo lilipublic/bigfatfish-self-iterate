@@ -1114,7 +1114,17 @@ export function apply(ctx, config = {}) {
     if (!baseCommit) return { error: '无法读取 base HEAD（仓库可能还没有 commit）' };
     const branch = 'foreman/' + t.id;
     const wt = path.join(root, 'worktrees', t.id);
-    if (fs.existsSync(wt)) return { error: 'worktree 目录已存在: ' + wt };
+    if (fs.existsSync(wt)) {
+      // v0.9.17: a worker died and the card was reset to created -> respawn must REUSE the task's existing
+      // worktree/branch instead of failing with "worktree 目录已存在" (which left the lead stuck doing nothing).
+      const brOk = gitRun(repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch]);
+      if (brOk.ok) {
+        t.isolation = t.isolation || { repo, baseBranch, baseCommit, branch, worktreePath: wt, createdAt: new Date().toISOString() };
+        t.isolation.repo = repo; t.isolation.branch = branch; t.isolation.worktreePath = wt;
+        return { ok: true, isolation: t.isolation, reused: true };
+      }
+      return { error: 'worktree 目录已存在: ' + wt };
+    }
     fs.mkdirSync(path.dirname(wt), { recursive: true });
     const r = gitRun(repo, ['worktree', 'add', '-b', branch, wt, baseCommit], 120000);
     if (!r.ok) return { error: 'git worktree add 失败: ' + (r.stderr || r.error || r.stdout).slice(0, 400) };

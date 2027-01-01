@@ -6,6 +6,11 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.17 · 2027-01-02 — 修「worker 卡死后重置卡再 spawn 被拒」：setupIsolation 复用已有的任务 worktree/分支，不再报 worktree 目录已存在
+- 实测发现（读轻量主脑 session a6a0f542 tail）：worker d1eae977 卡死、主控把卡重置为 created 后，loop 已在 00:27:32 nudged 主脑，但主脑调用 foreman_spawn_worker 时 setupIsolation 报「worktree 目录已存在: ...\worktrees\T20270101-2316-af6e」→ 无法重派，主脑回合结束空转。
+- 修复：setupIsolation 发现任务 worktree 已存在且分支 refs/heads/foreman/<taskId> 存在时，直接复用（更新 t.isolation 的 repo/branch/worktreePath 并返回 ok），新 worker 继续在同一个 worktree/分支上干；只有目录存在但分支不存在才报错。
+- 配合 v0.9.16 的「dispatched 但 worker >10min 无活动 → stale nudge」：以后 worker 卡死时，主脑收到提醒 → 重置卡 → 重派，不再被 worktree 已存在挡住。
+
 ## v0.9.16 · 2027-01-02 — 修自动续轮空转（千问 1 小时不干活）：新增「卡在 dispatched 但 worker 已死/无活动」检测（>10min 提醒主脑重置卡/重派）
 - 用户发现：autoLoop=True 但 Qwen 不在开工。根因：当前计划 D3.35 的 worker session-d1eae977 自 23:18 起无活动（>1h），任务卡停在 dispatched；loopNudgeDecision 对 dispatched 一律 return null（以为 worker 还在跑），循环永不提醒 → 空转。
 - 修复：loopNudgeDecision 的 in_progress 项里，对 dispatched 任务读取 worker 会话文件 mtime（~/.dsh/sessions/--D-HarnessWork--/<sid>/session.v4.jsonl.zstd，无则用 task.updatedAt）→ 超过 10 分钟无活动就返回 key=stale:<taskId>:<mtime> 的续轮提醒，告诉轻量主脑：先 foreman_task_get 看是否已 report；否则把卡重置为 created 或重新 spawn + nudge 原 worker，不要干等。
