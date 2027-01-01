@@ -6,6 +6,12 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.10 · 2027-01-01 — 修「自动续轮被轻量主脑自己改 settings.json 关掉」导致停工：autoLoop 自愈 + 严禁停工硬规则 + 面板文案
+- 根因（实机查到）：轻量主脑 session-a758afed 读到了自动唤醒文本里的“或需要用户决定：foreman_goal_set(clear=true) 或停止插件”，认为下一步要等用户批准（例如要不要短暂停 8083 做 A/B），于是直接编辑 D:\HarnessWork\foreman\settings.json 把 autoLoop 改成 false（2026-12-31 19:26 起），插件拿不到用户关闭标记、又不改 updatedAt → 之后整条产线静默停摆，用户不发消息就不动，表现为“什么事都要我批准”。
+- 修复 1：自动唤醒/续轮文本删掉“或停止插件”这一停摆入口，并加【硬规则·不许停工】：不得改 settings.json、不得调 /bigfatfish/api/settings、不得关闭 autoLoop/enabled/停止插件；遇到需要用户批准的事（暂停 8083/动生产配置）写进给用户的 ≤10 行摘要，同时继续做不需要批准的下一件事（只读审计/写方案/建卡给千问）。轻量主脑 brief 同样加这条规则。
+- 修复 2（自愈）：writeSettings 只有在设置 API 明确传 autoLoop:false 时才记 autoLoopUserOff=true（用户手动关）。loopTick 发现 autoLoop=false 但没有 autoLoopUserOff 标记、且目标还在 → 自动把它改回 true 并写 autoLoopRestoredAt（并打日志）。轻量主脑/worker 再直接改文件关自动续轮会被立刻改回来。
+- 修复 3（面板）：自动续轮说明改为“只有用户在面板点开关/调设置 API 才会真正关闭；被擅自改掉会自动恢复”；轻量主脑说明改为“复用短上下文会话”（不再说每轮新建）。
+
 ## v0.9.9 · 2026-12-31 — 自动归档只在 accepted 时触发；reported 唤醒可 resume 主脑
 - autoArchiveWorker 只在任务 `accepted`（最终验收通过）时归档 worker；`rejected` 不归档——主脑可能 nudge 同一个 worker 返工（实测 D3.10-25 被 rejected 后轻量主脑立刻 nudge 了原 worker）
 - reported/blocked 的自动唤醒改为直接 `deliverToSession` → `resolveAgent`（主脑不在内存时自动 resume）；之前要求 `agents.get(lead)` 存在才唤醒，主脑被卸载后只能等 loop 的 2 分钟兜底（实测 D3.10-25 reported 后主脑 3 分半才被唤醒）

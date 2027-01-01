@@ -8,6 +8,7 @@
 
 ## 功能
 
+- **🛑 v0.9.10 防停工自愈**：轻量主脑曾把 settings.json 的 autoLoop 改 false 导致自动续轮静默停摆（12-31 19:26 起）。现在提醒文本删掉“停止插件”并加【硬规则·不许停工】；无用户关闭标记（autoLoopUserOff）而被改成 false 时 loopTick 自动恢复并记 autoLoopRestoredAt；面板文案更新。
 - **🛠 v0.9.9 可靠性**
   - 自动归档只在 `accepted` 时触发（`rejected` 不归档，主脑可能让原 worker 返工）。
   - 任务 `reported`/`blocked` 唤醒主脑时，主脑不在内存会自动 resume（不再静默丢唤醒、等 2 分钟兜底）。

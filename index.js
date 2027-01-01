@@ -518,7 +518,7 @@ export function apply(ctx, config = {}) {
       if (!Number.isFinite(n) || n < 0 || n > 30000) throw new Error('wakeupMergeWindowMs 必须是 0-30000 的整数');
       j.wakeupMergeWindowMs = Math.floor(n);
     }
-    if (p.autoLoop != null) j.autoLoop = !!p.autoLoop;
+    if (p.autoLoop != null) { j.autoLoop = !!p.autoLoop; j.autoLoopUserOff = (p.autoLoop === false); }
     if (p.autoLoopIntervalMs != null) {
       const n = Number(p.autoLoopIntervalMs);
       if (!Number.isFinite(n) || n < 100 || n > 3600000) throw new Error('autoLoopIntervalMs 必须是 100-3600000 的整数');
@@ -793,6 +793,9 @@ export function apply(ctx, config = {}) {
   function writeLoopState(s) {
     try { fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(loopStateFile, JSON.stringify(s, null, 1) + '\n', 'utf8'); } catch {}
   }
+  // v0.9.10: anti-stop guard. The lightweight lead used to read the "或停止插件" escape hatch and disable
+  // autoLoop by editing settings.json, which silently froze the whole pipeline until the user spoke again.
+  const LOOP_RULE = '\n【硬规则·不许停工】不得修改 settings.json、不得调用 /bigfatfish/api/settings、不得关闭 autoLoop/自动续轮或 enabled/停止插件来停工。如果某一步需要用户批准（例如暂停 8083、动生产配置），就把待批事项写进给用户的 ≤10 行摘要，同时继续做不需要批准的下一件事（只读审计/写方案/建卡给千问）；不得以“等用户决定”为由停工。';
   function loopNudgeDecision() {
     const s = readSettings();
     if (!s.enabled || !s.autoLoop) return null;
@@ -812,13 +815,13 @@ export function apply(ctx, config = {}) {
       const age = Date.now() - Date.parse(reported.updatedAt || '');
       if (!(age >= 120000)) return null;
       return { leadId, key: 'review:' + reported.id + ':' + String(reported.updatedAt || ''),
-        text: '【大肥鱼自动续轮】任务卡 ' + reported.id + ' 已 reported 超过 2 分钟，但主脑还没有验收。请立即：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker → 再按 planNote 决定下一张卡。' };
+        text: '【大肥鱼自动续轮】任务卡 ' + reported.id + ' 已 reported 超过 2 分钟，但主脑还没有验收。请立即：foreman_task_get(id) → foreman_task_update(id, status=accepted|rejected, evidence=...) → foreman_archive_worker → 再按 planNote 决定下一张卡。' + LOOP_RULE };
     }
     const prog = plan ? planProgress(plan) : null;
     const planDone = !plan || plan.status === 'done' || (prog && prog.total > 0 && prog.done >= prog.total);
     if (planDone) {
       return { leadId, key: 'continue:' + (plan ? plan.id : 'none') + ':' + String(goal.updatedAt || ''),
-        text: '【大肥鱼自动续轮】计划 ' + (plan ? plan.id : '（无进行中计划）') + (plan ? ' 已全部完成（' + prog.done + '/' + prog.total + '）' : '') + '，但自我迭代总目标尚未标记完成。请立即续下一轮，并尽量在同一个回合内做完以减少回合开销：foreman_plan_create（沿用当前总目标，拆下一批小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker 派活（或按卡需要主控自己跑）。不要停在验收完成。若总目标确已达成或需要用户决定：foreman_goal_set(clear=true) 或停止插件。' };
+        text: '【大肥鱼自动续轮】计划 ' + (plan ? plan.id : '（无进行中计划）') + (plan ? ' 已全部完成（' + prog.done + '/' + prog.total + '）' : '') + '，但自我迭代总目标尚未标记完成。请立即续下一轮，并尽量在同一个回合内做完以减少回合开销：foreman_plan_create（沿用当前总目标，拆下一批小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker 派活（或按卡需要主控自己跑）。不要停在验收完成。若总目标确已达成：foreman_goal_set(clear=true)。' + LOOP_RULE };
     }
     const items = Array.isArray(plan.items) ? plan.items : [];
     const ip = items.find((it) => it.status === 'in_progress' && it.taskId);
@@ -826,20 +829,37 @@ export function apply(ctx, config = {}) {
       let t = null; try { t = loadTask(root, ip.taskId); } catch {}
       if (!t || t.status === 'created') {
         return { leadId, key: 'spawn:' + (t ? t.id : ip.id + ':' + ip.taskId),
-          text: '【大肥鱼自动续轮】计划项 ' + ip.id + ' 的任务卡 ' + ip.taskId + ' 还没有派活（status=created）。请立即 foreman_spawn_worker(task_id="' + ip.taskId + '") 派给执行组；若这张卡按计划由主控自己跑，请直接开始并在完成后 foreman_task_update reported。' };
+          text: '【大肥鱼自动续轮】计划项 ' + ip.id + ' 的任务卡 ' + ip.taskId + ' 还没有派活（status=created）。请立即 foreman_spawn_worker(task_id="' + ip.taskId + '") 派给执行组；若这张卡按计划由主控自己跑，请直接开始并在完成后 foreman_task_update reported。' + LOOP_RULE };
       }
       return null; // dispatched: worker is running; reported handled above; accepted advances via autoAdvance
     }
     const ready = planReadyItems(plan);
     if (ready.length) {
       return { leadId, key: 'next:' + plan.id + ':' + ready[0].id,
-        text: '【大肥鱼自动续轮】计划 ' + plan.id + ' 的 ready 计划项 ' + ready[0].id + '（' + String(ready[0].title || '') + '）还没有生成任务卡。请立即 foreman_plan_next 生成任务卡，再 foreman_spawn_worker 派活。' };
+        text: '【大肥鱼自动续轮】计划 ' + plan.id + ' 的 ready 计划项 ' + ready[0].id + '（' + String(ready[0].title || '') + '）还没有生成任务卡。请立即 foreman_plan_next 生成任务卡，再 foreman_spawn_worker 派活。' + LOOP_RULE };
     }
     return null;
   }
   async function loopTick(force) {
     let s; try { s = readSettings(); } catch { return; }
-    if (!s.enabled || !s.autoLoop) { loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return; }
+    if (!s.enabled) { loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return; }
+    if (!s.autoLoop) {
+      // v0.9.10: only an explicit settings-API change (autoLoop:false -> autoLoopUserOff=true) may stop autoLoop.
+      // If a lead/worker edited settings.json directly and turned autoLoop off without that flag, heal it back
+      // while a goal is active, so the pipeline cannot silently freeze.
+      const goalNow = readGoal();
+      if (!s.autoLoopUserOff && String(goalNow.text || '').trim()) {
+        try {
+          const raw = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {};
+          if (raw.autoLoopUserOff !== true && raw.autoLoop === false) {
+            raw.autoLoop = true; raw.autoLoopUserOff = false; raw.autoLoopRestoredAt = new Date().toISOString();
+            fs.writeFileSync(settingsFile, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+            try { ctx.logger?.info?.('bigfatfish auto-loop: autoLoop was cleared without user consent -> restored'); } catch {}
+          }
+        } catch {}
+      }
+      loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return;
+    }
     const now = Date.now();
     if (!force && now - loopWatch.lastRun < s.autoLoopIntervalMs) return;
     loopWatch.lastRun = now;
@@ -923,6 +943,7 @@ export function apply(ctx, config = {}) {
     lines.push('- worker 走免费网关（当前 ' + st.workerProvider + '/' + st.workerModel + '）；评审默认也走它（reviewViaWorker=' + st.reviewViaWorker + '）。');
     lines.push('- 不要暂停/重启 8083 或改生产配置（除非卡明确要求且用户已同意）；不要 spawn 多个 worker。');
     lines.push('- 完成后只回 ≤10 行摘要；不要调用 foreman_goal_set(clear) 除非总目标确已完成。');
+    lines.push('- 严禁停工：不得修改 D:\\HarnessWork\\foreman\\settings.json 或调用 /bigfatfish/api/settings 关闭 autoLoop / enabled，不得停止插件或自动续轮。若某一步需要用户批准（暂停 8083/动生产配置），把待批事项写进给你的摘要，并继续推进不需要批准的下一件事（只读审计/方案/建卡）；不得以“等用户决定”为由停工。');
     lines.push('- 本会话 id: ' + sid + '。');
     return lines.join('\n');
   }
