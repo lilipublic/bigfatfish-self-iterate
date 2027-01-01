@@ -843,6 +843,7 @@ export function apply(ctx, config = {}) {
   async function loopTick(force) {
     let s; try { s = readSettings(); } catch { return; }
     if (!s.enabled) { loopWatch.candidateKey = ''; loopWatch.candidateSince = 0; return; }
+    try { await cleanupPendingLeadArchive(); } catch {}
     if (!s.autoLoop) {
       // v0.9.10: only an explicit settings-API change (autoLoop:false -> autoLoopUserOff=true) may stop autoLoop.
       // If a lead/worker edited settings.json directly and turned autoLoop off without that flag, heal it back
@@ -894,19 +895,22 @@ export function apply(ctx, config = {}) {
         const failedAt = lw.failedAt ? Date.parse(lw.failedAt) : NaN;
         if (lw.failedAt && Number.isFinite(failedAt) && now - failedAt < (s.autoLoopLeadBackoffMs || 0)) {
           skip = 'backoff';
-        } else {
-          let liveAg = null; try { const ags = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents; liveAg = ags && typeof ags.get === 'function' ? ags.get(lw.sid) : null; } catch {}
-          if (liveAg && !lw.failedAt) {
-            try { r = await deliverToSession(lw.sid, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
-            if (r && r.ok) r = { ...r, lightweight: true, sid: lw.sid, reused: true };
-          } else if (lw.failedAt && Number(st.lightweightLeadsCreated || 0) >= (s.autoLoopMaxLeadSessions || 2)) {
-            skip = 'lead-cap';
-          }
+        } else if (!lw.failedAt) {
+          // v0.9.11: always reuse the existing lightweight lead — deliverToSession resolves/resumes the session even
+          // when it is not in memory (after a DSH restart / idle eviction). Never create a fresh lead just because
+          // agents.get() returns null; that is what used to pile up dozens of "轻量主脑" sessions in the sidebar.
+          try { r = await deliverToSession(lw.sid, d.text, 'loop:' + d.key, fresh); } catch { r = null; }
+          if (r && r.ok) r = { ...r, lightweight: true, sid: lw.sid, reused: true };
         }
+        // else: failedAt exists and backoff has elapsed -> replace the failed lead below (archiving the old one first)
       }
       if (!skip && (!r || !r.ok)) {
+        if (lw && lw.sid) { try { await archiveLeadSession(lw.sid); } catch {} }
         try { r = await startLightweightLead(d, fresh); } catch (e) { r = { ok: false, text: String(e?.message || e) }; }
-        if (r && r.ok) st.lightweightLeadsCreated = Number(st.lightweightLeadsCreated || 0) + 1;
+        if (r && r.ok) {
+          st.lightweightLeadsCreated = Number(st.lightweightLeadsCreated || 0) + 1;
+          st.lightweightLeadSids = [...(st.lightweightLeadSids || []), r.sid].slice(-50);
+        }
       }
     }
     if (skip) {
@@ -1009,6 +1013,46 @@ export function apply(ctx, config = {}) {
       }
       return { archived: false, sid: wid, error: msg0.slice(0, 300) };
     }
+  }
+  // v0.9.11: archive a previous lightweight lead session (cancel it first if its turn is still finishing) so
+  // replacing a failed lead never piles sessions up in the DSH sidebar.
+  async function archiveLeadSession(sid) {
+    try {
+      const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+      if (!reg || typeof reg.archiveSession !== 'function' || !sid) return { archived: false };
+      try { await reg.archiveSession(sid); return { archived: true, sid }; }
+      catch (e) {
+        const m = String((e && e.message) || e);
+        if (/active/i.test(m)) {
+          try {
+            const ag = (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) || ctx.agents;
+            const h = ag && typeof ag.get === 'function' ? ag.get(sid) : null;
+            const target = h && (typeof h.cancel === 'function' ? h : (h.agent && typeof h.agent.cancel === 'function' ? h.agent : null));
+            if (target) target.cancel({ kind: 'user' });
+          } catch {}
+          await new Promise((r) => { setTimeout(r, 600); });
+          try { await reg.archiveSession(sid); return { archived: true, sid, afterCancel: true }; }
+          catch (e2) { return { archived: false, sid, error: String((e2 && e2.message) || e2).slice(0, 200) }; }
+        }
+        return { archived: false, sid, error: m.slice(0, 200) };
+      }
+    } catch (e) { return { archived: false, sid, error: String((e && e.message) || e).slice(0, 200) }; }
+  }
+  // v0.9.11: one-time cleanup driver — archive sessions listed in foreman/leads-archive-pending.json (old
+  // lightweight leads that spilled into the DSH sidebar), then move the result to leads-archive-done.json.
+  async function cleanupPendingLeadArchive() {
+    try {
+      const pend = path.join(root, 'leads-archive-pending.json');
+      if (!fs.existsSync(pend)) return;
+      let ids = []; try { ids = JSON.parse(fs.readFileSync(pend, 'utf8')) || []; } catch { ids = []; }
+      if (!Array.isArray(ids)) ids = [];
+      const reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
+      if (!reg || typeof reg.archiveSession !== 'function') return;
+      const out = [];
+      for (const sid of ids) { out.push(await archiveLeadSession(String(sid))); }
+      try { fs.writeFileSync(path.join(root, 'leads-archive-done.json'), JSON.stringify({ at: new Date().toISOString(), results: out }, null, 1) + '\n', 'utf8'); } catch {}
+      try { fs.unlinkSync(pend); } catch {}
+    } catch {}
   }
   function readAllTasks() {
     const dir = path.join(root, 'tasks'); const out = [];

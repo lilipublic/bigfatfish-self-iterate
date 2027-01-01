@@ -6,6 +6,15 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.11 · 2027-01-01 — 修轻量主脑会话越堆越多（侧栏 49 个「大肥鱼自动续轮 · 轻量主脑」）：已存在就 resume 复用，不再新建；换新主脑前自动归档旧的；一次性清理历史 49 个轻量主脑会话
+- 根因 1（v0.9.7–0.9.10）：loopTick 只在 agents.get(leadSid) 活着时才复用轻量主脑；DSH 重启/空闲回收后 agents.get 返回 null → 直接 startLightweightLead 新建一个会话 → 侧栏堆出 49 个「【大肥鱼自动续轮 · 轻量主脑】」。
+- 根因 2：轻量主脑失败（failedAt）后，lightweightLeadsCreated ≥ autoLoopMaxLeadSessions（默认 2）就永久 skip=lead-cap，循环卡死不再干活，直到改目标或手动关开 autoLoop。
+- 修复 1：复用走 deliverToSession(lw.sid, …)（内部 resolveAgent 会对不在内存的会话 rootAgents.resume），不再要求 agents.get 存活；只有旧主脑 failedAt 且退避（默认 15min）过后才替换。
+- 修复 2：替换前先 archiveLeadSession(oldSid)（active 则 cancel 后重试归档），并把历史主脑 sid 记入 loop-state.lightweightLeadSids（最近 50 个）。
+- 修复 3：去掉「failedAt + created≥cap 永久 lead-cap」死锁；改为失败退避后替换（旧主脑先归档，不会堆积）；总提醒上限 autoLoopMaxContinues 仍生效。
+- 新增一次性清理：loopTick 检测 foreman/leads-archive-pending.json（sid 列表）→ 逐个 workspaceRegistry.archiveSession → 结果写 leads-archive-done.json 并删除 pending。
+- 测试：node --check 通过；loop/coalesce/smoke/lightweight 等测试照旧（本轮未新增测试文件）；实机重载 0.9.11 后观察 49 个旧主脑被归档 + 新主脑只建 1 个并复用。
+
 ## v0.9.10 · 2027-01-01 — 修「自动续轮被轻量主脑自己改 settings.json 关掉」导致停工：autoLoop 自愈 + 严禁停工硬规则 + 面板文案
 - 根因（实机查到）：轻量主脑 session-a758afed 读到了自动唤醒文本里的“或需要用户决定：foreman_goal_set(clear=true) 或停止插件”，认为下一步要等用户批准（例如要不要短暂停 8083 做 A/B），于是直接编辑 D:\HarnessWork\foreman\settings.json 把 autoLoop 改成 false（2026-12-31 19:26 起），插件拿不到用户关闭标记、又不改 updatedAt → 之后整条产线静默停摆，用户不发消息就不动，表现为“什么事都要我批准”。
 - 修复 1：自动唤醒/续轮文本删掉“或停止插件”这一停摆入口，并加【硬规则·不许停工】：不得改 settings.json、不得调 /bigfatfish/api/settings、不得关闭 autoLoop/enabled/停止插件；遇到需要用户批准的事（暂停 8083/动生产配置）写进给用户的 ≤10 行摘要，同时继续做不需要批准的下一件事（只读审计/写方案/建卡给千问）。轻量主脑 brief 同样加这条规则。
