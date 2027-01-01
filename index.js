@@ -890,7 +890,17 @@ export function apply(ctx, config = {}) {
     //   - cap lead sessions per goal (autoLoopMaxLeadSessions, default 2) so "no money" cannot spawn N leads.
     let r = null; let skip = '';
     if (s.loopLeadMode !== 'session') {
-      const lw = st.lastLightweightLead;
+      let lw = st.lastLightweightLead;
+      // v0.9.14: rotate the lightweight lead before its context gets long ("AI 长上下文注意分散").
+      // A fresh lead gets the state from files (STATUS/plan/tasks) only; the old lead is archived.
+      try {
+        const rotateAfter = Math.max(1, Number(s.autoLoopLeadRotateNudges) || 8);
+        if (lw && lw.sid && !lw.failedAt && (Number(lw.nudges) || 0) >= rotateAfter) {
+          try { await archiveLeadSession(lw.sid); } catch {}
+          st.lightweightLeadSids = (st.lightweightLeadSids || []).filter(function (x) { return x !== lw.sid; });
+          st.lastLightweightLead = null; lw = null;
+        }
+      } catch {}
       if (lw && lw.sid) {
         const failedAt = lw.failedAt ? Date.parse(lw.failedAt) : NaN;
         if (lw.failedAt && Number.isFinite(failedAt) && now - failedAt < (s.autoLoopLeadBackoffMs || 0)) {
@@ -923,7 +933,7 @@ export function apply(ctx, config = {}) {
     }
     if (r && r.ok) {
       st.lastNudgeKey = d.key; st.lastNudgeAt = new Date().toISOString(); st.totalNudges = (st.totalNudges || 0) + 1; st.lastLeadSessionId = d.leadId;
-      if (r.lightweight && r.sid) st.lastLightweightLead = { sid: r.sid, at: new Date().toISOString(), key: d.key };
+      if (r.lightweight && r.sid) st.lastLightweightLead = { sid: r.sid, at: new Date().toISOString(), key: d.key, nudges: (r.reused && st.lastLightweightLead && st.lastLightweightLead.sid === r.sid ? (Number(st.lastLightweightLead.nudges) || 0) + 1 : 1) };
       writeLoopState(st);
       try { ctx.logger?.info?.('bigfatfish auto-loop nudge: ' + d.key + (r.lightweight ? ' (lightweight lead ' + r.sid + ')' : (r.queued ? ' (queued)' : ''))); } catch {}
     }
@@ -946,7 +956,8 @@ export function apply(ctx, config = {}) {
     lines.push('- 尽量在**同一个回合**内做完：foreman_plan_create（沿用当前总目标，拆 1–3 个可验证小任务）→ foreman_plan_next 生成任务卡 → foreman_spawn_worker(task_id) 派活（卡由主控自己跑的才自己做）。');
     lines.push('- worker 走免费网关（当前 ' + st.workerProvider + '/' + st.workerModel + '）；评审默认也走它（reviewViaWorker=' + st.reviewViaWorker + '）。');
   lines.push('- 不要暂停/重启 8083 或改生产配置（除非卡明确要求且用户已同意）；不要 spawn 多个 worker。');
-  lines.push('- 实验设计（用户 2027-01-01 定）：找最优配置要「扫全候选 + 复测确认」——同一配置重复测只估噪声（±3% 内判无差异），不同候选（3–5 个）全部各测一轮，不要只试 2 个就下结论；每候选 m400 3×400（warm 一次不计）取中位，须比现基线高 >3% 才复测一轮确认；过了再测 128K/256K needle + 28 题质量门；每轮停 8083 ≤5 分钟并立即恢复，恢复失败即停；只记候选不改生产。');
+  lines.push('- 实验设计（用户 2027-01-01 定，v0.9.14 更新）：**不设轮次上限**——所有能试的候选都要试（方案给的 3–5 个 + 主控按 KVMem 参数补的组合，全部都测；不要只试 2 个，也不要停在 8 轮）；同一配置重复测只估噪声（±3% 内判无差异），不同候选各测一轮；每候选 m400 3×400（warm 一次不计）取中位，比现基线高 >3% 才复测一轮确认；过了再测 128K/256K needle + 28 题质量门；每轮停 8083 ≤5 分钟并立即恢复，恢复失败/同类 3 次失败/构建不可修复才停；只记候选不改生产。');
+  lines.push('- 长上下文注意分散：只认磁盘状态（STATUS/plan/tasks/loop-state），不要凭本会话记忆；本会话若已长，直接读文件确认，别大段复述日志。');
   lines.push('- 完成后只回 ≤10 行摘要；不要调用 foreman_goal_set(clear) 除非总目标确已完成。');
     lines.push('- 严禁停工：不得修改 D:\\HarnessWork\\foreman\\settings.json 或调用 /bigfatfish/api/settings 关闭 autoLoop / enabled，不得停止插件或自动续轮。若某一步需要用户批准（暂停 8083/动生产配置），把待批事项写进给你的摘要，并继续推进不需要批准的下一件事（只读审计/方案/建卡）；不得以“等用户决定”为由停工。');
     lines.push('- 本会话 id: ' + sid + '。');
