@@ -831,6 +831,30 @@ export function apply(ctx, config = {}) {
         return { leadId, key: 'spawn:' + (t ? t.id : ip.id + ':' + ip.taskId),
           text: '【大肥鱼自动续轮】计划项 ' + ip.id + ' 的任务卡 ' + ip.taskId + ' 还没有派活（status=created）。请立即 foreman_spawn_worker(task_id="' + ip.taskId + '") 派给执行组；若这张卡按计划由主控自己跑，请直接开始并在完成后 foreman_task_update reported。' + LOOP_RULE };
       }
+      // v0.9.16: dispatched-but-dead worker detection (卡死检测). Previously a task stuck in dispatched
+      // (worker session died / went idle without ever reporting) made loopNudgeDecision return null forever,
+      // so autoLoop silently stalled and Qwen was idle. Detect: newest worker session file mtime older than
+      // staleMs (default 10 min) or no session file at all, using task.updatedAt as fallback.
+      try {
+        if (t && t.status === 'dispatched') {
+          const wid = sidOfTask(t);
+          let lastMove = 0;
+          if (wid) {
+            const root0 = process.env.USERPROFILE || 'C:\\Users\\huoys';
+            const cands = [
+              path.join(root0, '.dsh', 'sessions', '--D-HarnessWork--', wid, 'session.v4.jsonl.zstd'),
+              path.join(root0, '.dsh', 'sessions', '--D-HarnessWork--', wid, 'session.v4.jsonl'),
+            ];
+            for (const cp of cands) { try { lastMove = Math.max(lastMove, fs.statSync(cp).mtimeMs); } catch {} }
+          }
+          if (!lastMove) lastMove = Date.parse(t.updatedAt || t.createdAt || 0) || 0;
+          const staleMs = 10 * 60 * 1000;
+          if (lastMove && now - lastMove > staleMs) {
+            return { leadId, key: 'stale:' + t.id + ':' + Math.round(lastMove / 1000),
+              text: '【大肥鱼自动续轮 · 卡死检测】任务卡 ' + t.id + '（计划项 ' + ip.id + '）仍是 dispatched，但 worker ' + (wid || '(无)') + ' 已约 ' + Math.round((now - lastMove) / 60000) + ' 分钟无活动（>10min），可能已死/没回报。请立即：① foreman_task_get 看是否已 report（report 文件在就补 foreman_task_update reported）；② 若 worker 已死/无响应：把卡重置 foreman_task_update(id, status="created", note="worker stuck...") 或直接重新 foreman_spawn_worker(task_id, force) 并 nudge 原 worker；③ 处理后继续按计划推进，不要干等。' + LOOP_RULE };
+          }
+        }
+      } catch {}
       return null; // dispatched: worker is running; reported handled above; accepted advances via autoAdvance
     }
     const ready = planReadyItems(plan);

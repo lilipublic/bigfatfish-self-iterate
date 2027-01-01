@@ -6,6 +6,11 @@
 > 设置页的「📜 产品迭代列表」默认只显示最新 5 条，点「查看完整名单」展开全部版本。  
 > 机读数据在 `changelog.json`；下面这份是同一份内容的人读版。
 
+## v0.9.16 · 2027-01-02 — 修自动续轮空转（千问 1 小时不干活）：新增「卡在 dispatched 但 worker 已死/无活动」检测（>10min 提醒主脑重置卡/重派）
+- 用户发现：autoLoop=True 但 Qwen 不在开工。根因：当前计划 D3.35 的 worker session-d1eae977 自 23:18 起无活动（>1h），任务卡停在 dispatched；loopNudgeDecision 对 dispatched 一律 return null（以为 worker 还在跑），循环永不提醒 → 空转。
+- 修复：loopNudgeDecision 的 in_progress 项里，对 dispatched 任务读取 worker 会话文件 mtime（~/.dsh/sessions/--D-HarnessWork--/<sid>/session.v4.jsonl.zstd，无则用 task.updatedAt）→ 超过 10 分钟无活动就返回 key=stale:<taskId>:<mtime> 的续轮提醒，告诉轻量主脑：先 foreman_task_get 看是否已 report；否则把卡重置为 created 或重新 spawn + nudge 原 worker，不要干等。
+- 实测中：主控已手动把 T20270101-2316-af6e 重置为 created，让 auto-loop 重新派活；之后该检测会兜住同类卡死。
+
 ## v0.9.15 · 2027-01-02 — 实验规范再收紧：不要只做 A/B 轮测试——把所有能测试的方案都试了（穷举全部可测方案，不设轮次上限）
 - 用户：不要只做 A/B 轮测试，要把所有能测试的方案都试了——这是当前 bug 所在。
 - brief 实验设计改为：A/B 只是方法不是范围；不设轮次上限；穷举列出并逐个测：KVMem 全部可调组合（budget/reserve/host-mib/sessions/BlockTokens/QueryMaxTokens/query-scorer/LRFU/KvType q5_0/q8_0/rk4v4/disk/hydrate/prefix anchor）、poly18/poly19 × 原生/BasinKV/KVMem 引擎、MoE-Turbo 实测、#1493/#1494 sm75 内核移植构建、UD3.5 适配、engram/UD 量化档等。
